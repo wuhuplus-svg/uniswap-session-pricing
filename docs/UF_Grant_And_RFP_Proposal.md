@@ -5,6 +5,12 @@
 - **Project Title**: Open Session-Aware Pricing & Contingent Escrow Standard for Uniswap v4 RWA Pools
 - **Applicant / Lead Maintainer**: `wuhuplus-svg`
 - **Open-Source Reference Repository (MIT)**: https://github.com/wuhuplus-svg/uniswap-session-pricing
+- **Live Robinhood Chain Testnet (`46630`) Deployment**:
+  - `SessionAwarePricingHook`: `0xd7C3acB24fAf5da6113A108e12820E166B055Ac4` (connected to canonical Uniswap v4 `PoolManager` `0x8366a39CC670B4001A1121B8F6A443A643e40951`)
+  - `EscrowSettlementVault`: `0x4dAE6E797c1CF663618c46052623863baFd23994` (`14,758.39 tUSDG` escrowed in live Sunday weekend swap Tx `0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd`)
+  - `SessionOracleAdapter`: `0x6EdC5621593ba24A873ec288900C1EaeB203F972`
+  - `TimelockedPolicyRegistry`: `0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D`
+  - `SessionLendingOracle`: `0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e`
 - **Target Ecosystem**: Uniswap v4 on Robinhood Chain (`4663` Mainnet / `46630` Testnet), Arbitrum Orbit RWA Chains, Unichain, and Base
 - **Governance Context**: Direct technical resolution and standardization of [Uniswap Governance Forum #26297](https://gov.uniswap.org/t/26297) following Proposal #99 (*Protocol Fee Expansion: Robinhood Chain*, >\$1B cumulative swap volume, >99% stock-token DeFi routing share).
 - **Funding Tracks Targeted**:

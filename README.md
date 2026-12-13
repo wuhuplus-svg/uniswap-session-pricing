@@ -17,6 +17,25 @@ Our **V2.1 Native Uniswap v4 Hook Standard** preserves continuous `24/7` price d
 
 ---
 
+## Live Deployment — Robinhood Chain Testnet (Chain ID `46630`)
+
+Deployed against the canonical Uniswap v4 `PoolManager` (`0x8366a39CC670B4001A1121B8F6A443A643e40951`) and verified with live Sunday NYSE-weekend guarded swaps & `afterSwapReturnDelta` 80% seller windfall escrow:
+
+| Contract / Live Transaction | Address / Tx Hash (`explorer.testnet.chain.robinhood.com`) | Block |
+|---|---|---:|
+| **`SessionAwarePricingHook`** (`CREATE2` flags `0x1AC4`) | [`0xd7C3acB24fAf5da6113A108e12820E166B055Ac4`](https://explorer.testnet.chain.robinhood.com/address/0xd7C3acB24fAf5da6113A108e12820E166B055Ac4) | `164641287` |
+| **`EscrowSettlementVault`** (16-Bracket Dual-Bound Vault) | [`0x4dAE6E797c1CF663618c46052623863baFd23994`](https://explorer.testnet.chain.robinhood.com/address/0x4dAE6E797c1CF663618c46052623863baFd23994) | `164641189` |
+| **`SessionOracleAdapter`** (2026–2027 NYSE Bitmaps) | [`0x6EdC5621593ba24A873ec288900C1EaeB203F972`](https://explorer.testnet.chain.robinhood.com/address/0x6EdC5621593ba24A873ec288900C1EaeB203F972) | `164641170` |
+| **`TimelockedPolicyRegistry`** (`96h` Timelock + Ratchet) | [`0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D`](https://explorer.testnet.chain.robinhood.com/address/0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D) | `164641084` |
+| **`SessionLendingOracle`** (Bubble-Isolated Collateral) | [`0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e`](https://explorer.testnet.chain.robinhood.com/address/0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e) | `164641214` |
+| **Live `tHIMS / tUSDG` v4 Pool Init** (`$28.84` Close) | [`0xd0b6d3ecb73370168e3f76612a15b881ca0b1773521528c5736f432779e221eb`](https://explorer.testnet.chain.robinhood.com/tx/0xd0b6d3ecb73370168e3f76612a15b881ca0b1773521528c5736f432779e221eb) | `164644391` |
+| **Live Weekend Rally Buy + Buyer Share Lock** | [`0x6a8eb49554058f9f1ddcb9f5b2fa337f2bb500ec856ed1577ec94faacaaa385a`](https://explorer.testnet.chain.robinhood.com/tx/0x6a8eb49554058f9f1ddcb9f5b2fa337f2bb500ec856ed1577ec94faacaaa385a) | `164644535` |
+| **Live Weekend Seller Dump + `14,758.39 tUSDG` Escrow** | [`0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd`](https://explorer.testnet.chain.robinhood.com/tx/0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd) | `164644547` |
+
+*(During the live Sunday closed-market execution, spot surged from `$28.84` past the `$31.4356` `safeCeiling` to `$47.52`, triggering the `30.00%` dynamic LP surge fee, physically escrowing **`14,758.39 tUSDG`** of unverified seller windfall proceeds inside `EscrowSettlementVault`, and isolating `SessionLendingOracle` collateral borrow valuation at **`$26.2444`**.)*
+
+---
+
 ## Repository Structure
 
 - `contracts/` — Foundry Solidity suite built on `Uniswap/v4-core` (`Solc 0.8.26`, `cancun` EVM):
@@ -25,7 +44,7 @@ Our **V2.1 Native Uniswap v4 Hook Standard** preserves continuous `24/7` price d
   - `src/oracle/SessionOracleAdapter.sol` & `src/libraries/NYSECalendar.sol` — Multi-year US Eastern DST + holiday bitmaps, persistent `09:30 ET` reopen print latching & one-way cross-chain witness
   - `src/lending/SessionLendingOracle.sol` — Bubble-isolated lending valuation & 95%-capped two-leg liquidation guard
   - `src/TimelockedPolicyRegistry.sol` — 96h timelock, regular-open relaxation gate & one-way guardian ratchet
-  - `script/DeployRobinhoodTestnet.s.sol` — CREATE2 hook flag miner, role-separated setup & Robinhood Chain Testnet (`46630`) deployer
+  - `script/DeployRobinhoodTestnet.s.sol` & `script/RunLiveWeekendDemo.s.sol` — CREATE2 hook flag miner, role-separated setup & live Robinhood Chain Testnet (`46630`) weekend swap + escrow runner
 - `calibration/` — Empirical U.S. equity weekend/holiday close-to-reopen gap calibration engine (`12` tickers $\times$ `167` closures = `2,004` observations)
 - `sdk/` — Zero-dependency TypeScript/ESM ERC-7751 `WrappedError` decoder, 96-byte `SwapHookData` encoder, and 16-bracket preview SDK
 - `docs/` — Ready-to-publish Uniswap Governance `#26297` reply & `[RFC]`, Uniswap Foundation Grant + UFSF + DAO RFP proposal, and Business Playbook
@@ -35,7 +54,7 @@ Our **V2.1 Native Uniswap v4 Hook Standard** preserves continuous `24/7` price d
 ## Quick Verification
 
 ```bash
-# 1. Smart Contract Adversarial, Solvency & Multi-Decimal Tests (9/9 tests)
+# 1. Smart Contract Adversarial, Solvency & Multi-Decimal Tests (10/10 tests)
 cd contracts && forge test -vv
 
 # 2. 12-Equity Historical Weekend & Holiday Gap Calibration (2,004 closures)
