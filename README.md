@@ -2,6 +2,8 @@
 
 Reference implementation, empirical equity weekend/holiday gap calibrator, ERC-7751 wallet decoder SDK, and governance RFC/Grant specifications for **Session-Aware Tokenized Equity Pricing on Uniswap v4** ([Uniswap Governance Forum #26297](https://gov.uniswap.org/t/discussion-should-v4-hooks-on-robinhood-chain-standardize-session-aware-pricing/26297)).
 
+> **Interactive Live Testnet Demo (No Wallet Required)**: **[https://wuhuplus-svg.github.io/uniswap-session-pricing/](https://wuhuplus-svg.github.io/uniswap-session-pricing/)** — Connects directly to our deployed contracts on **Robinhood Chain Testnet (`46630`)** for live `eth_call` ERC-7751 `WrappedError` unwrapping, 16-bracket seller escrow simulation, and 1-click wallet `tHIMS / tUSDG` swaps.
+
 ## Why V2.1 Exists (Beyond Brute-Force Hard Price Collars)
 
 Tokenized equities trade `24/7` on-chain (e.g., Robinhood Chain `4663` / Testnet `46630`), while reference exchanges (NYSE/Nasdaq) close for **`65.5 hours`** every standard weekend (Friday `16:00 ET` $\rightarrow$ Monday `09:30 ET`), **`89.5 hours`** on 3-day holiday weekends, and **`41.5 hours`** on mid-week federal holidays.
