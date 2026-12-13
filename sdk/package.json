@@ -1,0 +1,19 @@
+{
+  "name": "@uniswap-session-pricing/wallet-sdk",
+  "version": "2.1.0",
+  "description": "ERC-7751 WrappedError decoder, 96-byte SwapHookData encoder, and 16-bracket off-hours escrow & buyer relief preview SDK for Uniswap v4 Session-Aware Pricing Hooks (#26297)",
+  "type": "module",
+  "main": "./dist/sessionDecoder.mjs",
+  "types": "./src/sessionDecoder.ts",
+  "exports": {
+    ".": {
+      "types": "./src/sessionDecoder.ts",
+      "default": "./dist/sessionDecoder.mjs"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --experimental-strip-types --test test/sessionDecoder.test.ts"
+  },
+  "license": "MIT"
+}
