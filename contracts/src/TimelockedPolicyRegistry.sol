@@ -6,19 +6,18 @@ import {ISessionTypes} from "./interfaces/ISessionTypes.sol";
 import {SessionOracleAdapter} from "./oracle/SessionOracleAdapter.sol";
 
 /// @title TimelockedPolicyRegistry
-/// @notice Audited V2.1 Governance Registry enforcing "No Silent Mid-Crisis Rule Changes" (#26297 Post #9):
-///         1. `MIN_TIMELOCK_DELAY = 96 hours` (4 full days, strictly exceeding both the 65.5h NYSE regular
-///            weekend closure from Fri 16:00 ET -> Mon 09:30 ET AND 89.5h 3-day holiday weekends — fixes XL-H03).
-///         2. Regular-Session Execution Gate: Policy relaxations can ONLY be executed while the underlying
-///            NYSE session is actively open (`REGULAR_OPEN` or `REOPEN_DECAY`), never while closed or paused.
-///         3. One-Way Safety Ratchet (`triggerEmergencyTighten`): Guardian can only tighten bands, raise escrow,
-///            or pause; automatically purges any looser queued update, clamps `extendedBandBps`, and tracks
-///            `isParamRatcheted` cleanly (fixes SC-M02, SC-L01, SC-L03, XL-H01).
+/// @notice Audited V3.1 Zero-Custody Governance Registry enforcing "No Silent Mid-Crisis Rule Changes" (#26297 Post #9):
+///         - Remediates M-01 & LOW-02:
+///           1. `setOracleAdapter` is strict set-once (`OracleAdapterAlreadyConfigured`) to prevent atomic gate bypasses.
+///           2. Immutable token metadata (`isStockCurrency0`, `stockDecimals`, `quoteDecimals`) cannot be mutated post-init.
+///           3. `_isRelaxation(cur, next)` checks ALL 12 risk-relaxing fields dynamically at both queue and execute time.
 contract TimelockedPolicyRegistry is ISessionTypes {
     uint256 public constant MIN_TIMELOCK_DELAY = 96 hours;
-    uint16 public constant MAX_SAFE_BAND_BPS = 3000; // 30% hard ceiling on zero-escrow band
-    uint16 public constant MAX_BPS = 10_000;
-    uint128 public constant MIN_WITNESS_TVL_FLOOR_USD = 100_000e18; // Prevents missing 1e18 unit bug (XL-H01)
+    uint16 public constant MAX_HAIRCUT_BPS = 5000;
+    uint24 public constant MAX_V4_FEE_PIPS = 999_900;
+    uint32 public constant MIN_SLOPE_K_MILLIS = 100;
+    uint32 public constant MAX_SLOPE_K_MILLIS = 10_000;
+    uint128 public constant MIN_WITNESS_TVL_FLOOR_USD = 100_000e18;
 
     struct QueuedPolicy {
         SessionPolicy policy;
@@ -43,6 +42,9 @@ contract TimelockedPolicyRegistry is ISessionTypes {
     error InvalidAddress();
     error InvalidDelay();
     error InvalidPolicyParameters();
+    error ImmutableTokenMetadataMismatch();
+    error OracleAdapterAlreadyConfigured();
+    error OracleAdapterRequired();
     error PolicyAlreadyInitialized();
     error PolicyNotQueued();
     error PoolCurrentlyPaused();
@@ -53,6 +55,7 @@ contract TimelockedPolicyRegistry is ISessionTypes {
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
+    event OracleAdapterConfigured(address indexed oracleAdapter);
     event PolicyInitialized(PoolId indexed poolId, uint64 epoch, SessionPolicy policy);
     event PolicyUpdateQueued(
         PoolId indexed poolId, uint64 nextEpoch, uint40 eta, bool isRelaxation, SessionPolicy proposed
@@ -60,7 +63,12 @@ contract TimelockedPolicyRegistry is ISessionTypes {
     event PolicyUpdateCancelled(PoolId indexed poolId);
     event PolicyUpdateExecuted(PoolId indexed poolId, uint64 epoch, SessionPolicy policy);
     event EmergencyTightenTriggered(
-        PoolId indexed poolId, uint64 epoch, uint16 newSafeBandBps, uint16 newEscrowRatioBps, bool paused
+        PoolId indexed poolId,
+        uint64 epoch,
+        uint24 newMaxSurgeFeePips,
+        uint32 newSlopeKMillis,
+        uint16 newLendingHaircutBps,
+        bool paused
     );
     event EmergencyPauseCleared(PoolId indexed poolId, uint64 epoch);
 
@@ -102,17 +110,18 @@ contract TimelockedPolicyRegistry is ISessionTypes {
         guardian = newGuardian;
     }
 
+    /// @notice Strict one-time binding to `SessionOracleAdapter` (prevents M-01 atomic adapter-swap gate bypass)
     function setOracleAdapter(SessionOracleAdapter _oracleAdapter) external onlyOwner {
         if (address(_oracleAdapter) == address(0)) revert InvalidAddress();
+        if (address(oracleAdapter) != address(0)) revert OracleAdapterAlreadyConfigured();
         oracleAdapter = _oracleAdapter;
+        emit OracleAdapterConfigured(address(_oracleAdapter));
     }
 
-    /// @notice True if either parameters were tightened by guardian ratchet or pool is emergency-paused
     function isEmergencyOverride(PoolId poolId) public view returns (bool) {
         return isParamRatcheted[poolId] || isPoolPaused[poolId];
     }
 
-    /// @notice One-time initial policy setup when enrolling a new RWA pool
     function initializePolicy(PoolId poolId, SessionPolicy calldata policy) external onlyOwner {
         if (_policies[poolId].enabled) revert PolicyAlreadyInitialized();
         _validatePolicy(policy);
@@ -122,7 +131,6 @@ contract TimelockedPolicyRegistry is ISessionTypes {
         emit PolicyInitialized(poolId, 1, policy);
     }
 
-    /// @notice Queues a policy revision subject to >= 96h public timelock
     function queuePolicyUpdate(PoolId poolId, SessionPolicy calldata newPolicy)
         external
         onlyOwner
@@ -130,24 +138,27 @@ contract TimelockedPolicyRegistry is ISessionTypes {
     {
         _validatePolicy(newPolicy);
         SessionPolicy memory cur = _policies[poolId];
-        bool relaxes = !cur.enabled || newPolicy.safeBandBps > cur.safeBandBps
-            || newPolicy.extendedBandBps > cur.extendedBandBps
-            || newPolicy.sellerEscrowRatioBps < cur.sellerEscrowRatioBps;
+        if (cur.enabled) {
+            if (
+                newPolicy.isStockCurrency0 != cur.isStockCurrency0 || newPolicy.stockDecimals != cur.stockDecimals
+                    || newPolicy.quoteDecimals != cur.quoteDecimals
+            ) {
+                revert ImmutableTokenMetadataMismatch();
+            }
+        }
 
+        bool relaxes = _isRelaxation(cur, newPolicy);
         eta = uint40(block.timestamp + timelockDelay);
-        queuedPolicies[poolId] =
-            QueuedPolicy({policy: newPolicy, eta: eta, isRelaxation: relaxes, exists: true});
+        queuedPolicies[poolId] = QueuedPolicy({policy: newPolicy, eta: eta, isRelaxation: relaxes, exists: true});
         emit PolicyUpdateQueued(poolId, policyEpoch[poolId] + 1, eta, relaxes, newPolicy);
     }
 
-    /// @notice Allows Owner or Guardian to cancel a queued policy update
     function cancelPolicyUpdate(PoolId poolId) external onlyGuardianOrOwner {
         if (!queuedPolicies[poolId].exists) revert PolicyNotQueued();
         delete queuedPolicies[poolId];
         emit PolicyUpdateCancelled(poolId);
     }
 
-    /// @notice Executes a queued policy revision after the >= 96h timelock expires
     function executePolicyUpdate(PoolId poolId) external onlyOwner {
         QueuedPolicy memory queued = queuedPolicies[poolId];
         if (!queued.exists) revert PolicyNotQueued();
@@ -156,9 +167,11 @@ contract TimelockedPolicyRegistry is ISessionTypes {
             revert TimelockNotExpired(queued.eta, uint40(block.timestamp));
         }
 
-        // Evaluate openness using active policy's heartbeat if already enabled so queued proposal cannot spoof heartbeat (R2-L03)
-        if (queued.isRelaxation && address(oracleAdapter) != address(0)) {
-            SessionPolicy memory evalPol = _policies[poolId].enabled ? _policies[poolId] : queued.policy;
+        SessionPolicy memory cur = _policies[poolId];
+        bool relaxesNow = queued.isRelaxation || _isRelaxation(cur, queued.policy);
+        if (relaxesNow) {
+            if (address(oracleAdapter) == address(0)) revert OracleAdapterRequired();
+            SessionPolicy memory evalPol = cur.enabled ? cur : queued.policy;
             SessionSnapshot memory snap = oracleAdapter.evaluateSession(poolId, evalPol, 0);
             if (snap.state != SessionState.REGULAR_OPEN && snap.state != SessionState.REOPEN_DECAY) {
                 revert RelaxationRequiresRegularOpenSession();
@@ -172,52 +185,48 @@ contract TimelockedPolicyRegistry is ISessionTypes {
         emit PolicyUpdateExecuted(poolId, newEpoch, queued.policy);
     }
 
-    /// @notice One-way safety ratchet: Guardian can ONLY tighten bands, increase escrow, or pause.
     function triggerEmergencyTighten(
         PoolId poolId,
-        uint16 tighterSafeBandBps,
-        uint16 higherEscrowRatioBps,
+        uint24 higherMaxSurgeFeePips,
+        uint32 steeperSlopeKMillis,
+        uint16 higherLendingHaircutBps,
         bool pausePool
     ) external onlyGuardianOrOwner {
         SessionPolicy storage current = _policies[poolId];
-        if (!current.enabled || tighterSafeBandBps == 0) revert InvalidPolicyParameters();
+        if (!current.enabled) revert InvalidPolicyParameters();
 
         if (
-            tighterSafeBandBps > current.safeBandBps || higherEscrowRatioBps < current.sellerEscrowRatioBps
-                || higherEscrowRatioBps > MAX_BPS
+            higherMaxSurgeFeePips < current.maxSurgeFeePips || higherMaxSurgeFeePips > MAX_V4_FEE_PIPS
+                || steeperSlopeKMillis < current.slopeKMillis || steeperSlopeKMillis > MAX_SLOPE_K_MILLIS
+                || higherLendingHaircutBps < current.lendingHaircutBps || higherLendingHaircutBps > MAX_HAIRCUT_BPS
         ) {
             revert EmergencyRatchetCannotRelaxRisk();
         }
 
-        bool alteredParams =
-            (tighterSafeBandBps < current.safeBandBps) || (higherEscrowRatioBps > current.sellerEscrowRatioBps);
+        bool alteredParams = higherMaxSurgeFeePips > current.maxSurgeFeePips
+            || steeperSlopeKMillis > current.slopeKMillis || higherLendingHaircutBps > current.lendingHaircutBps;
 
-        current.safeBandBps = tighterSafeBandBps;
-        if (current.extendedBandBps > tighterSafeBandBps) {
-            current.extendedBandBps = tighterSafeBandBps;
-        }
-        current.sellerEscrowRatioBps = higherEscrowRatioBps;
+        current.maxSurgeFeePips = higherMaxSurgeFeePips;
+        current.slopeKMillis = steeperSlopeKMillis;
+        current.lendingHaircutBps = higherLendingHaircutBps;
 
         if (alteredParams) {
             isParamRatcheted[poolId] = true;
         }
         isPoolPaused[poolId] = pausePool;
 
-        // Purge any queued update that would relax beyond the newly tightened emergency parameters (SC-M02)
         QueuedPolicy memory q = queuedPolicies[poolId];
-        if (
-            q.exists
-                && (q.policy.safeBandBps > tighterSafeBandBps || q.policy.sellerEscrowRatioBps < higherEscrowRatioBps)
-        ) {
+        if (q.exists && _isRelaxation(current, q.policy)) {
             delete queuedPolicies[poolId];
             emit PolicyUpdateCancelled(poolId);
         }
 
         uint64 newEpoch = ++policyEpoch[poolId];
-        emit EmergencyTightenTriggered(poolId, newEpoch, tighterSafeBandBps, higherEscrowRatioBps, pausePool);
+        emit EmergencyTightenTriggered(
+            poolId, newEpoch, higherMaxSurgeFeePips, steeperSlopeKMillis, higherLendingHaircutBps, pausePool
+        );
     }
 
-    /// @notice Unpauses pool after corporate action / feed recovery without relaxing any ratcheted bounds
     function clearEmergencyPause(PoolId poolId) external onlyOwner {
         isPoolPaused[poolId] = false;
         uint64 newEpoch = ++policyEpoch[poolId];
@@ -228,19 +237,36 @@ contract TimelockedPolicyRegistry is ISessionTypes {
         return _policies[poolId];
     }
 
+    function _isRelaxation(SessionPolicy memory cur, SessionPolicy memory next) internal pure returns (bool) {
+        if (!cur.enabled) return true;
+        return next.minFeePips < cur.minFeePips || next.normalFeePips < cur.normalFeePips
+            || next.maxSurgeFeePips < cur.maxSurgeFeePips || next.reopenMaxFeePips < cur.reopenMaxFeePips
+            || next.reopenDecaySeconds < cur.reopenDecaySeconds
+            || next.sectorDriftGammaPips < cur.sectorDriftGammaPips || next.driftScaleBps > cur.driftScaleBps
+            || next.slopeKMillis < cur.slopeKMillis || next.lendingHaircutBps < cur.lendingHaircutBps
+            || next.maxOracleHeartbeat > cur.maxOracleHeartbeat
+            || (next.minWitnessLiquidityUsd != 0 && next.minWitnessLiquidityUsd < cur.minWitnessLiquidityUsd)
+            || (cur.minWitnessLiquidityUsd == 0 && next.minWitnessLiquidityUsd != 0)
+            || next.sectorId != cur.sectorId;
+    }
+
     function _validatePolicy(SessionPolicy calldata p) internal pure {
         if (!p.enabled) revert InvalidPolicyParameters();
         if (p.stockDecimals > 18 || p.quoteDecimals > 18) revert InvalidPolicyParameters();
-        if (p.safeBandBps == 0 || p.safeBandBps > MAX_SAFE_BAND_BPS) revert InvalidPolicyParameters();
-        if (p.extendedBandBps == 0 || p.extendedBandBps > p.safeBandBps) revert InvalidPolicyParameters();
-        if (p.sellerEscrowRatioBps > MAX_BPS) revert InvalidPolicyParameters();
+        if (p.lendingHaircutBps == 0 || p.lendingHaircutBps > MAX_HAIRCUT_BPS) revert InvalidPolicyParameters();
         if (p.maxOracleHeartbeat == 0) revert InvalidPolicyParameters();
-        if (p.normalFeePips > 1_000_000 || p.maxSurgeFeePips > 1_000_000 || p.reopenMaxFeePips > 1_000_000) {
+        if (p.minFeePips == 0 || p.normalFeePips <= p.minFeePips || p.maxSurgeFeePips <= p.normalFeePips) {
             revert InvalidPolicyParameters();
         }
-        if (p.maxSurgeFeePips < p.normalFeePips || p.reopenMaxFeePips < p.normalFeePips) {
+        if (p.maxSurgeFeePips > MAX_V4_FEE_PIPS || p.reopenMaxFeePips > MAX_V4_FEE_PIPS) {
             revert InvalidPolicyParameters();
         }
+        if (p.reopenMaxFeePips < p.normalFeePips) revert InvalidPolicyParameters();
+        if (p.sectorDriftGammaPips > 200_000) revert InvalidPolicyParameters();
+        if (p.slopeKMillis < MIN_SLOPE_K_MILLIS || p.slopeKMillis > MAX_SLOPE_K_MILLIS) {
+            revert InvalidPolicyParameters();
+        }
+        if (p.sectorDriftGammaPips > 0 && p.driftScaleBps == 0) revert InvalidPolicyParameters();
         if (p.minWitnessLiquidityUsd != 0 && p.minWitnessLiquidityUsd < MIN_WITNESS_TVL_FLOOR_USD) {
             revert InvalidPolicyParameters();
         }

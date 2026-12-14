@@ -7,93 +7,102 @@ import {Hooks} from "v4-core/libraries/Hooks.sol";
 import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {FullMath} from "v4-core/libraries/FullMath.sol";
-import {SafeCast} from "v4-core/libraries/SafeCast.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/types/PoolId.sol";
-import {Currency} from "v4-core/types/Currency.sol";
 import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
 import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "v4-core/types/BeforeSwapDelta.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/types/PoolOperation.sol";
 
 import {ISessionTypes} from "./interfaces/ISessionTypes.sol";
+import {ContinuousCurveMath} from "./libraries/ContinuousCurveMath.sol";
 import {SessionPriceMath} from "./libraries/SessionPriceMath.sol";
 import {TimelockedPolicyRegistry} from "./TimelockedPolicyRegistry.sol";
 import {SessionOracleAdapter} from "./oracle/SessionOracleAdapter.sol";
-import {EscrowSettlementVault} from "./EscrowSettlementVault.sol";
+import {SectorCorrelationRegistry} from "./oracle/SectorCorrelationRegistry.sol";
 
 /// @title SessionAwarePricingHook
-/// @notice Audited V2.1 Reference Uniswap v4 Hook Standard for Session-Aware RWA Pricing (#26297).
-/// @dev Security remediations included:
-///      - SC-C02: Optional `lockForBuyerProtection` escrows purchased stock shares via `afterSwapReturnDelta`
-///        into `EscrowSettlementVault` so Sybil multi-wallet cycling & Monday flash loans are impossible.
-///      - SC-C03: Uses `SafeCast` & `SessionPriceMath.saturateUint128` everywhere; zero `uint128` wrap-arounds.
-///      - SC-H01: Tracks `preSpotPriceWad` in EIP-1153 transient storage to block single-swap cross-threshold
-///        oversell-and-buyback escrow evasion.
-///      - SC-H02: Blocks same-block JIT LP add/remove, settles epochs strictly against persisted 09:30 ET
-///        reopen prints, defers `donate()` until spot converges near fair value, and exposes `flushPendingLpReserve`.
-///      - SC-H04: Consumes unified `snap.reopenAnchorTimestamp` and auto-syncs `AggregatorV3` checkpoints.
-///      - SC-H05 & XL-I01: Non-reverting assembly `SwapHookData` parser + mandatory explicit non-router
-///        `beneficiary` whenever funds or shares enter `EscrowSettlementVault`.
-///      - SC-M04 & SC-M05: Post-impact fee estimation + `L / sqrtP` virtual stock reserve (ERC-6909 spoof-proof).
+/// @notice Audited V3.1 Zero-Custody Reference Uniswap v4 Hook Standard for Session-Aware RWA Pricing (#26297).
+/// @dev Security & quantitative remediations included:
+///      - C-01 & M-04 / HIGH-02: Multi-tick `Pool.swap` bitmap simulation + 2-pass net-of-fee `SwapMath`
+///        fixed-point iteration capped by flash-loan-proof per-pool EMA liquidity (`min(liveLiq, emaLiq)`).
+///      - C-02: Enables `afterAddLiquidity` & `afterRemoveLiquidity` (`0x15C0` zero-custody flags, zero LP lockups)
+///        to synchronize end-of-tx liquidity & immediately ratchet down `emaLiquidity` / `packedEmaDepths` on withdrawal.
+///      - H-02: Never bails out to `normalFeePips` on `postSpotWad == 0`; clamps zero floor to `1 wei` (`maxSurgeFeePips`).
+///      - HIGH-03 / M-07 & L-05: Enforces 64-byte `SwapHookData` max-fee guard across ALL states (including `REOPEN_DECAY`)
+///        and reverts `InvalidSwapHookData()` on malformed non-empty `hookData`.
+///      - HIGH-04: Clamps `u >= 0` on inventory-diverging catch-up trades (zero LVR subsidy below `normalFeePips`)
+///        and makes `REOPEN_DECAY` gap- and direction-aware.
+///      - MEDIUM-01 & MEDIUM-05 & L-03: Unified continuous off-hours curve (`0.00 bps` extended/closed boundary jump),
+///        post-impact standalone cross-chain witness evaluation, and `DynamicFeeRequired()` check on `afterInitialize`.
 contract SessionAwarePricingHook is IHooks, ISessionTypes {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
-    using Hooks for IHooks;
 
-    uint256 internal constant BPS = 10_000;
     uint256 internal constant WAD = 1e18;
-    uint256 public constant MIN_LP_DWELL_SECONDS = 15 minutes;
-    bytes32 internal constant PRE_SPOT_TSLOT_SEED = keccak256("SessionAwarePricingHook.preSpotWad");
+    int256 internal constant IWAD = 1e18;
+    uint256 public constant LIQ_EMA_TAU_SECONDS = 15 minutes;
+
+    struct LiquidityCheckpoint {
+        uint128 emaLiquidity;
+        uint128 lastSpotLiquidity;
+        uint40 updatedAt;
+        uint40 lastAddTs;
+        uint128 sameTsAddedLiq;
+    }
 
     IPoolManager public immutable poolManager;
     TimelockedPolicyRegistry public immutable registry;
     SessionOracleAdapter public immutable oracleAdapter;
-    EscrowSettlementVault public immutable escrowVault;
+    SectorCorrelationRegistry public immutable sectorRegistry;
 
-    // Position-scoped anti-JIT dwell tracking (fixes R2-M02: no shared PositionManager collateral damage)
-    mapping(bytes32 => uint40) public positionLastAddedAt;
+    mapping(PoolId => LiquidityCheckpoint) public poolLiquidityCheckpoints;
 
     error OnlyPoolManager();
     error HookCallbackNotImplemented();
-    error EpochNotReadyToSettle();
-    error SpotNotConvergedForLpFlush();
+    error DynamicFeeRequired();
+    error InvalidSwapHookData();
 
     modifier onlyPoolManager() {
-        if (msg.sender != address(poolManager)) revert OnlyPoolManager();
+        _checkPoolManager();
         _;
+    }
+
+    function _checkPoolManager() internal view {
+        if (msg.sender != address(poolManager)) revert OnlyPoolManager();
     }
 
     constructor(
         IPoolManager _poolManager,
         TimelockedPolicyRegistry _registry,
         SessionOracleAdapter _oracleAdapter,
-        EscrowSettlementVault _escrowVault,
+        SectorCorrelationRegistry _sectorRegistry,
         bool validateAddressBits
     ) {
         poolManager = _poolManager;
         registry = _registry;
         oracleAdapter = _oracleAdapter;
-        escrowVault = _escrowVault;
+        sectorRegistry = _sectorRegistry;
 
         if (validateAddressBits) {
             Hooks.validateHookPermissions(IHooks(address(this)), getHookPermissions());
         }
     }
 
+    /// @notice Zero-custody, zero-LP-lockup v4 hook permissions (`0x15C0`)
     function getHookPermissions() public pure returns (Hooks.Permissions memory) {
         return Hooks.Permissions({
             beforeInitialize: false,
             afterInitialize: true,
-            beforeAddLiquidity: true,
-            afterAddLiquidity: false,
-            beforeRemoveLiquidity: true,
-            afterRemoveLiquidity: false,
+            beforeAddLiquidity: false,
+            afterAddLiquidity: true,
+            beforeRemoveLiquidity: false,
+            afterRemoveLiquidity: true,
             beforeSwap: true,
             afterSwap: true,
             beforeDonate: false,
             afterDonate: false,
             beforeSwapReturnDelta: false,
-            afterSwapReturnDelta: true,
+            afterSwapReturnDelta: false,
             afterAddLiquidityReturnDelta: false,
             afterRemoveLiquidityReturnDelta: false
         });
@@ -106,51 +115,47 @@ contract SessionAwarePricingHook is IHooks, ISessionTypes {
         onlyPoolManager
         returns (bytes4)
     {
-        if (LPFeeLibrary.isDynamicFee(key.fee)) {
-            SessionPolicy memory policy = registry.getPolicy(key.toId());
-            uint24 initFee = policy.enabled ? policy.normalFeePips : 3000;
-            poolManager.updateDynamicLPFee(key, initFee);
-        }
+        if (!LPFeeLibrary.isDynamicFee(key.fee)) revert DynamicFeeRequired();
+        PoolId poolId = key.toId();
+        SessionPolicy memory policy = registry.getPolicy(poolId);
+        uint24 initFee = policy.enabled ? policy.normalFeePips : 500;
+        poolManager.updateDynamicLPFee(key, initFee);
         return IHooks.afterInitialize.selector;
     }
 
     /// @inheritdoc IHooks
-    function beforeAddLiquidity(
-        address sender,
+    function afterAddLiquidity(
+        address,
         PoolKey calldata key,
         ModifyLiquidityParams calldata params,
+        BalanceDelta,
+        BalanceDelta,
         bytes calldata
-    ) external override onlyPoolManager returns (bytes4) {
-        bytes32 posKey = keccak256(abi.encode(key.toId(), sender, params.tickLower, params.tickUpper, params.salt));
-        positionLastAddedAt[posKey] = uint40(block.timestamp);
-        return IHooks.beforeAddLiquidity.selector;
+    ) external override onlyPoolManager returns (bytes4, BalanceDelta) {
+        uint128 addedLiq = params.liquidityDelta > 0 ? SessionPriceMath.saturateUint128(uint256(params.liquidityDelta)) : 0;
+        _syncPoolLiquidityAndSectorDepth(key.toId(), addedLiq, 0);
+        return (IHooks.afterAddLiquidity.selector, BalanceDelta.wrap(0));
     }
 
     /// @inheritdoc IHooks
-    function beforeRemoveLiquidity(
-        address sender,
+    function afterRemoveLiquidity(
+        address,
         PoolKey calldata key,
         ModifyLiquidityParams calldata params,
+        BalanceDelta,
+        BalanceDelta,
         bytes calldata
-    ) external view override onlyPoolManager returns (bytes4) {
-        PoolId poolId = key.toId();
-        bytes32 posKey = keccak256(abi.encode(poolId, sender, params.tickLower, params.tickUpper, params.salt));
-        uint40 addedAt = positionLastAddedAt[posKey];
-        if (addedAt > 0 && block.timestamp < uint256(addedAt) + MIN_LP_DWELL_SECONDS) {
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.SAME_BLOCK_JIT_LIQUIDITY_BLOCKED),
-                registry.isEmergencyOverride(poolId),
-                0,
-                0,
-                addedAt + uint40(MIN_LP_DWELL_SECONDS)
-            );
-        }
-        return IHooks.beforeRemoveLiquidity.selector;
+    ) external override onlyPoolManager returns (bytes4, BalanceDelta) {
+        uint128 removedLiq =
+            params.liquidityDelta < 0 ? SessionPriceMath.saturateUint128(uint256(-params.liquidityDelta)) : 0;
+        _syncPoolLiquidityAndSectorDepth(key.toId(), 0, removedLiq);
+        return (IHooks.afterRemoveLiquidity.selector, BalanceDelta.wrap(0));
     }
 
     /// @inheritdoc IHooks
-    function beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata hookData)
+    function beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata hookData)
         external
+        view
         override
         onlyPoolManager
         returns (bytes4, BeforeSwapDelta, uint24)
@@ -161,529 +166,422 @@ contract SessionAwarePricingHook is IHooks, ISessionTypes {
             return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
         }
 
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        uint128 liquidity = poolManager.getLiquidity(poolId);
+        // Strict decode of non-empty hookData upfront so malformed payloads never fail open (fixes L-05)
+        bool hasHookData = hookData.length > 0;
+        SwapHookData memory hd;
+        if (hasHookData) {
+            hd = _decodeHookDataOrRevert(hookData);
+        }
+
+        (uint160 sqrtPriceX96, int24 currentTick,,) = poolManager.getSlot0(poolId);
+        uint128 liveLiquidity = poolManager.getLiquidity(poolId);
         uint256 spotPriceWad = SessionPriceMath.sqrtPriceX96ToPriceWad(
             sqrtPriceX96, policy.isStockCurrency0, policy.stockDecimals, policy.quoteDecimals
         );
 
-        // Cache pre-swap spot price in EIP-1153 transient storage to detect cross-threshold oversells (SC-H01)
-        _tstorePreSpot(poolId, spotPriceWad);
-
         bool emergencyFlag = registry.isEmergencyOverride(poolId);
         SessionSnapshot memory snap = oracleAdapter.evaluateSession(poolId, policy, spotPriceWad);
 
-        // 1. Hard safety halts (Pause / Corporate Action / Broken Feed / Reopen Pre-Print Gate)
-        //    Note: pass resumeTimestamp = 0 on unscheduled halts/stale feeds so wallets display "Pending announcement" (XL-L02)
+        // 1. Exchange / Feed Safety Circuit Breakers
         if (registry.isPoolPaused(poolId) || snap.state == SessionState.CORPORATE_PAUSED) {
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.CORPORATE_ACTION_HALT),
-                emergencyFlag,
-                SessionPriceMath.saturateUint128(spotPriceWad),
-                SessionPriceMath.saturateUint128(snap.closePriceWad),
-                0
-            );
+            _revertBlocked(SituationCode.CORPORATE_ACTION_HALT, emergencyFlag, spotPriceWad, snap.closePriceWad, 0);
         }
-        if (snap.state == SessionState.ORACLE_STALE) {
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.ORACLE_FEED_STALE),
-                emergencyFlag,
-                SessionPriceMath.saturateUint128(spotPriceWad),
-                SessionPriceMath.saturateUint128(snap.closePriceWad),
-                0
-            );
+        if (snap.state == SessionState.ORACLE_STALE || snap.closePriceWad == 0) {
+            _revertBlocked(SituationCode.ORACLE_FEED_STALE, emergencyFlag, spotPriceWad, snap.closePriceWad, 0);
         }
         if (snap.state == SessionState.REOPEN_AWAITING_FEED) {
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.REOPEN_AWAITING_FIRST_PRINT),
+            _revertBlocked(
+                SituationCode.REOPEN_AWAITING_FIRST_PRINT,
                 emergencyFlag,
-                SessionPriceMath.saturateUint128(spotPriceWad),
-                SessionPriceMath.saturateUint128(snap.closePriceWad),
+                spotPriceWad,
+                snap.closePriceWad,
                 snap.sessionOpenTimestamp
             );
         }
 
-        // Estimate post-swap spot price symmetrically (max absolute deviation from ref — fixes R2-L02)
-        uint160 estPostSqrtX96 =
-            SessionPriceMath.estimatePostSqrtPriceX96(sqrtPriceX96, liquidity, params.zeroForOne, params.amountSpecified);
-        uint256 estPostSpotWad = SessionPriceMath.sqrtPriceX96ToPriceWad(
-            estPostSqrtX96, policy.isStockCurrency0, policy.stockDecimals, policy.quoteDecimals
-        );
-        uint256 refForDist = snap.effectiveRefPriceWad;
-        uint256 preDist = spotPriceWad > refForDist ? spotPriceWad - refForDist : refForDist - spotPriceWad;
-        uint256 postDist = estPostSpotWad > refForDist ? estPostSpotWad - refForDist : refForDist - estPostSpotWad;
-        uint256 feeEvalSpotWad = postDist > preDist ? estPostSpotWad : spotPriceWad;
-
-        // 2. Retail Soft Guardrail when buying into an already-elevated off-hours pool
+        // 2. Multi-tick + 2-pass net-of-fee post-swap estimation capped by flash-loan-proof EMA liquidity (C-01 & M-04)
         bool isBuyingStock = policy.isStockCurrency0 ? !params.zeroForOne : params.zeroForOne;
-        if (snap.state == SessionState.CLOSED || snap.state == SessionState.EXTENDED_HOURS) {
-            uint256 bandBps = snap.state == SessionState.EXTENDED_HOURS ? policy.extendedBandBps : policy.safeBandBps;
-            uint256 safeCeilingWad = FullMath.mulDiv(snap.effectiveRefPriceWad, BPS + bandBps, BPS);
+        uint128 maxUsableLiq = _effectiveUsableLiquidity(poolId, liveLiquidity);
 
-            if (isBuyingStock && spotPriceWad > safeCeilingWad) {
-                (SwapHookData memory hd,) = _tryDecodeHookData(hookData, sender);
-                if (!hd.confirmOffHoursPremium) {
-                    revert SessionPolicyBlocked(
-                        uint8(SituationCode.OFF_HOURS_SOFT_GUARD_CONFIRM),
-                        emergencyFlag,
-                        SessionPriceMath.saturateUint128(spotPriceWad),
-                        SessionPriceMath.saturateUint128(safeCeilingWad),
-                        snap.nextReopenTimestamp
-                    );
-                }
-            }
+        uint256 estPostSpotWad = _simulatePostSpotWad(
+            poolId,
+            key.tickSpacing,
+            sqrtPriceX96,
+            currentTick,
+            liveLiquidity,
+            maxUsableLiq,
+            params,
+            policy,
+            policy.normalFeePips
+        );
+
+        // Standalone pools (`sectorId == 0`): re-evaluate one-way cross-chain witness at max(preSpot, estPostSpot) (MEDIUM-05)
+        if (policy.sectorId == bytes32(0) && isBuyingStock && estPostSpotWad > spotPriceWad) {
+            snap = oracleAdapter.evaluateSession(poolId, policy, estPostSpotWad);
         }
 
-        // 3. Dynamic LP Fee computation (Regular vs Reopen Decay vs Off-Hours Deviation+Inventory Surge)
-        uint24 dynamicFee = _computeSwapFee(policy, snap, sqrtPriceX96, liquidity, feeEvalSpotWad);
+        (uint24 dynamicFee, uint256 predictedFairPriceWad,) =
+            _evaluateContinuousFee(poolId, policy, snap, spotPriceWad, estPostSpotWad, isBuyingStock);
+
+        // Second fixed-point pass for ExactInput (`amountSpecified < 0`) so net-of-fee swap impact is exact (M-04 / HIGH-02)
+        if (params.amountSpecified < 0 && dynamicFee != policy.normalFeePips) {
+            estPostSpotWad = _simulatePostSpotWad(
+                poolId,
+                key.tickSpacing,
+                sqrtPriceX96,
+                currentTick,
+                liveLiquidity,
+                maxUsableLiq,
+                params,
+                policy,
+                dynamicFee
+            );
+            if (policy.sectorId == bytes32(0) && isBuyingStock && estPostSpotWad > spotPriceWad) {
+                snap = oracleAdapter.evaluateSession(poolId, policy, estPostSpotWad);
+            }
+            (dynamicFee, predictedFairPriceWad,) =
+                _evaluateContinuousFee(poolId, policy, snap, spotPriceWad, estPostSpotWad, isBuyingStock);
+        }
+
+        // 3. Opt-In Wallet Max-Fee Guardrail enforced across ALL active swap states (fixes HIGH-03 / M-07)
+        if (hasHookData && hd.enforceMaxFeeGuard && dynamicFee > hd.maxAcceptableFeePips) {
+            uint40 resumeTs = snap.state == SessionState.REOPEN_DECAY
+                ? snap.reopenAnchorTimestamp + uint40(policy.reopenDecaySeconds)
+                : snap.nextReopenTimestamp;
+            _revertBlocked(
+                SituationCode.OFF_HOURS_MAX_FEE_EXCEEDED,
+                emergencyFlag,
+                estPostSpotWad,
+                predictedFairPriceWad,
+                resumeTs
+            );
+        }
+
         uint24 feeOverride =
             LPFeeLibrary.isDynamicFee(key.fee) ? (dynamicFee | LPFeeLibrary.OVERRIDE_FEE_FLAG) : uint24(0);
-
         return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, feeOverride);
     }
 
     /// @inheritdoc IHooks
-    function afterSwap(
-        address sender,
-        PoolKey calldata key,
-        SwapParams calldata params,
-        BalanceDelta delta,
-        bytes calldata hookData
-    ) external override onlyPoolManager returns (bytes4, int128) {
+    function afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta, bytes calldata)
+        external
+        override
+        onlyPoolManager
+        returns (bytes4, int128)
+    {
         PoolId poolId = key.toId();
-        uint256 preSpotPriceWad = _tloadAndClearPreSpot(poolId);
-
         SessionPolicy memory policy = registry.getPolicy(poolId);
         if (!policy.enabled) {
             return (IHooks.afterSwap.selector, 0);
         }
 
-        // Keep AggregatorV3 close & reopen checkpoints synced during regular hours (SC-H04)
         oracleAdapter.syncAggregatorCheckpoint(poolId);
 
         (uint160 postSqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        uint256 postSpotPriceWad = SessionPriceMath.sqrtPriceX96ToPriceWad(
+        uint128 postLiquidity = poolManager.getLiquidity(poolId);
+        uint256 postSpotWad = SessionPriceMath.sqrtPriceX96ToPriceWad(
             postSqrtPriceX96, policy.isStockCurrency0, policy.stockDecimals, policy.quoteDecimals
         );
 
-        uint256 maxObservedSpot = preSpotPriceWad > postSpotPriceWad ? preSpotPriceWad : postSpotPriceWad;
-        SessionSnapshot memory snap = oracleAdapter.evaluateSession(poolId, policy, maxObservedSpot);
-        if (snap.state != SessionState.CLOSED && snap.state != SessionState.EXTENDED_HOURS) {
-            return (IHooks.afterSwap.selector, 0);
-        }
+        SessionSnapshot memory snap = oracleAdapter.evaluateSession(poolId, policy, postSpotWad);
+        bool isRegularLive = (snap.state == SessionState.REGULAR_OPEN || snap.state == SessionState.REOPEN_DECAY);
+        // Never ratchet EMA liquidity downward on swaps so temporary tick excursions outside concentrated LP ranges cannot zero EMA depth (fixes R2-M-01)
+        _updatePoolLiquidityCheckpoint(poolId, postLiquidity, isRegularLive, 0, 0);
 
-        uint256 bandBps = snap.state == SessionState.EXTENDED_HOURS ? policy.extendedBandBps : policy.safeBandBps;
-        uint256 safeCeilingWad = FullMath.mulDiv(snap.effectiveRefPriceWad, BPS + bandBps, BPS);
-        (SwapHookData memory hd, bool hasExplicitBeneficiary) = _tryDecodeHookData(hookData, sender);
-        bool isBuyingStock = policy.isStockCurrency0 ? !params.zeroForOne : params.zeroForOne;
+        if (snap.closePriceWad > 0) {
+            bool isOffHours = (snap.state == SessionState.CLOSED || snap.state == SessionState.EXTENDED_HOURS);
+            int256 postLogRetWad = _safeLogRatioWad(postSpotWad, snap.closePriceWad);
 
-        if (isBuyingStock) {
-            return _handleOffHoursBuy(
-                sender,
-                poolId,
-                key,
-                params,
-                policy,
-                snap,
-                delta,
-                hd,
-                hasExplicitBeneficiary,
-                safeCeilingWad,
-                postSpotPriceWad
+            uint256 activeTvlUsdWad = SessionPriceMath.virtualActiveTvlUsdWad(
+                postLiquidity, policy.stockDecimals, policy.quoteDecimals, snap.closePriceWad
             );
-        } else {
-            return _handleOffHoursSell(
-                sender,
-                poolId,
-                key,
-                params,
-                policy,
-                snap,
-                delta,
-                hd,
-                hasExplicitBeneficiary,
-                safeCeilingWad,
-                preSpotPriceWad,
-                postSpotPriceWad
+            sectorRegistry.commitPostSwapObservation(
+                policy.sectorId, poolId, snap.lastRegularCloseAt, isOffHours, postLogRetWad, activeTvlUsdWad
             );
         }
+
+        return (IHooks.afterSwap.selector, 0);
     }
 
-    /// @notice Settles an off-hours escrow epoch strictly against its persisted 09:30 ET reopen print (SC-H02)
-    function settleCompletedOffHoursEpoch(PoolKey calldata key, uint64 epochId) external {
-        PoolId poolId = key.toId();
-        SessionPolicy memory policy = registry.getPolicy(poolId);
-        (bool initialized, bool settled, uint40 targetReopenUtc,,,,,,) = escrowVault.getEpochSummary(poolId, epochId);
-        if (!initialized || settled) revert EpochNotReadyToSettle();
-
-        uint256 verifiedReopenWad = oracleAdapter.getOrLatchVerifiedReopenPrint(poolId, policy, targetReopenUtc);
-        if (verifiedReopenWad == 0) revert EpochNotReadyToSettle();
-
-        // Always queue LP slashed share for time-dripped streaming over `RESERVE_STREAM_DURATION` (10 min)
-        // to defeat both same-block and cross-block 1-tick JIT LP sniping without 1-wei front-run DoS (R2-M02)
-        escrowVault.settleEpoch(key, epochId, verifiedReopenWad, false);
-    }
-
-    /// @notice Streams matured portion of `pendingLpReserveRaw` to active LPs once spot is near fair value
-    function flushPendingLpReserve(PoolKey calldata key) external returns (uint256 donatedRaw) {
-        PoolId poolId = key.toId();
-        SessionPolicy memory policy = registry.getPolicy(poolId);
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        uint256 spotWad = SessionPriceMath.sqrtPriceX96ToPriceWad(
-            sqrtPriceX96, policy.isStockCurrency0, policy.stockDecimals, policy.quoteDecimals
-        );
-        SessionSnapshot memory snap = oracleAdapter.evaluateSession(poolId, policy, spotWad);
-        if (!_isSpotNearFairPrice(spotWad, snap.effectiveRefPriceWad, policy.safeBandBps)) {
-            revert SpotNotConvergedForLpFlush();
-        }
-
-        return escrowVault.flushPendingLpReserve(key, !policy.isStockCurrency0);
-    }
-
-    /// @notice View helper for wallets & aggregators to inspect live session bounds and active surge fee
+    /// @notice Read-only telemetry for wallets, routers, lending protocols, and dashboards
     function previewSessionState(PoolKey calldata key)
         external
         view
         returns (
             SessionSnapshot memory snapshot,
             uint256 spotPriceWad,
-            uint256 safeCeilingWad,
-            uint24 activeLpFeePips,
-            uint64 activeEscrowEpoch
+            uint256 predictedFairPriceWad,
+            int256 standardizedZScoreWad,
+            uint24 activeBuyFeePips,
+            uint24 activeSellFeePips
         )
     {
         PoolId poolId = key.toId();
         SessionPolicy memory policy = registry.getPolicy(poolId);
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        uint128 liquidity = poolManager.getLiquidity(poolId);
         spotPriceWad = SessionPriceMath.sqrtPriceX96ToPriceWad(
             sqrtPriceX96, policy.isStockCurrency0, policy.stockDecimals, policy.quoteDecimals
         );
         snapshot = oracleAdapter.evaluateSession(poolId, policy, spotPriceWad);
-        uint256 bandBps = snapshot.state == SessionState.EXTENDED_HOURS ? policy.extendedBandBps : policy.safeBandBps;
-        safeCeilingWad = FullMath.mulDiv(snapshot.effectiveRefPriceWad, BPS + bandBps, BPS);
-        activeLpFeePips = _computeSwapFee(policy, snapshot, sqrtPriceX96, liquidity, spotPriceWad);
-        activeEscrowEpoch = escrowVault.activeEpochId(poolId);
+        (activeBuyFeePips, predictedFairPriceWad, standardizedZScoreWad) =
+            _evaluateContinuousFee(poolId, policy, snapshot, spotPriceWad, spotPriceWad, true);
+        (activeSellFeePips,,) = _evaluateContinuousFee(poolId, policy, snapshot, spotPriceWad, spotPriceWad, false);
     }
 
     // -------------------------------------------------------------------------
-    // Internal Helpers
+    // Internal Continuous Fee & Liquidity EMA Helpers
     // -------------------------------------------------------------------------
 
-    function _handleOffHoursBuy(
-        address sender,
+    function _simulatePostSpotWad(
         PoolId poolId,
-        PoolKey calldata key,
-        SwapParams calldata params,
-        SessionPolicy memory policy,
-        SessionSnapshot memory snap,
-        BalanceDelta delta,
-        SwapHookData memory hd,
-        bool hasExplicitBeneficiary,
-        uint256 safeCeilingWad,
-        uint256 postSpotPriceWad
-    ) internal returns (bytes4, int128) {
-        (uint256 stockBoughtRaw, uint256 quotePaidRaw) = _extractBuyAmounts(delta, policy.isStockCurrency0);
-        uint256 execPriceWad =
-            SessionPriceMath.realizedPriceWad(stockBoughtRaw, quotePaidRaw, policy.stockDecimals, policy.quoteDecimals);
-
-        bool emergency = registry.isEmergencyOverride(poolId);
-
-        if ((execPriceWad > safeCeilingWad || postSpotPriceWad > safeCeilingWad) && !hd.confirmOffHoursPremium) {
-            uint256 displayPx = postSpotPriceWad > execPriceWad ? postSpotPriceWad : execPriceWad;
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.OFF_HOURS_SOFT_GUARD_CONFIRM),
-                emergency,
-                SessionPriceMath.saturateUint128(displayPx),
-                SessionPriceMath.saturateUint128(safeCeilingWad),
-                snap.nextReopenTimestamp
-            );
-        }
-
-        // Optional locked-share buyer protection (fixes SC-C02 Sybil cycling & flash-loan bypass)
-        if (hd.lockForBuyerProtection && execPriceWad > safeCeilingWad && stockBoughtRaw > 0) {
-            if (!hasExplicitBeneficiary || hd.beneficiary == sender) {
-                revert SessionPolicyBlocked(
-                    uint8(SituationCode.OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED),
-                    emergency,
-                    SessionPriceMath.saturateUint128(execPriceWad),
-                    SessionPriceMath.saturateUint128(safeCeilingWad),
-                    snap.nextReopenTimestamp
-                );
-            }
-            if (params.amountSpecified > 0) {
-                revert SessionPolicyBlocked(
-                    uint8(SituationCode.EXACT_OUTPUT_IN_ESCROW_ZONE),
-                    emergency,
-                    SessionPriceMath.saturateUint128(execPriceWad),
-                    SessionPriceMath.saturateUint128(safeCeilingWad),
-                    snap.nextReopenTimestamp
-                );
-            }
-
-            Currency stockCurr = policy.isStockCurrency0 ? key.currency0 : key.currency1;
-            Currency quoteCurr = policy.isStockCurrency0 ? key.currency1 : key.currency0;
-
-            // Lock purchased stock tokens in EscrowSettlementVault until Monday settlement (or voluntary early exit)
-            poolManager.take(stockCurr, address(escrowVault), stockBoughtRaw);
-
-            escrowVault.recordBuyerProtection(
-                poolId,
-                snap.nextReopenTimestamp,
-                hd.beneficiary,
-                stockCurr,
-                quoteCurr,
-                !policy.isStockCurrency0,
-                policy.stockDecimals,
-                policy.quoteDecimals,
-                stockBoughtRaw,
-                snap.closePriceWad,
-                safeCeilingWad,
-                execPriceWad
-            );
-
-            return (IHooks.afterSwap.selector, SafeCast.toInt128(int256(stockBoughtRaw)));
-        }
-
-        return (IHooks.afterSwap.selector, 0);
-    }
-
-    function _handleOffHoursSell(
-        address sender,
-        PoolId poolId,
-        PoolKey calldata key,
-        SwapParams calldata params,
-        SessionPolicy memory policy,
-        SessionSnapshot memory snap,
-        BalanceDelta delta,
-        SwapHookData memory hd,
-        bool hasExplicitBeneficiary,
-        uint256 safeCeilingWad,
-        uint256 preSpotPriceWad,
-        uint256 postSpotPriceWad
-    ) internal returns (bytes4, int128) {
-        (uint256 stockSoldRaw, uint256 quoteOutRaw) = _extractSellAmounts(delta, policy.isStockCurrency0);
-        if (stockSoldRaw == 0 || quoteOutRaw == 0) {
-            return (IHooks.afterSwap.selector, 0);
-        }
-
-        bool emergency = registry.isEmergencyOverride(poolId);
-
-        // Block single-swap cross-threshold oversell-and-buyback tax evasion (SC-H01), allowing +1 bps (0.01%)
-        // split tolerance on `preSpotPriceWad` so 2-step `sqrtPriceLimitX96` splits never hit 1-wei float friction (R2-L02).
-        uint256 splitToleranceCeiling = FullMath.mulDiv(safeCeilingWad, BPS + 1, BPS);
-        if (preSpotPriceWad > splitToleranceCeiling && postSpotPriceWad < safeCeilingWad) {
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED),
-                emergency,
-                SessionPriceMath.saturateUint128(preSpotPriceWad),
-                SessionPriceMath.saturateUint128(safeCeilingWad),
-                snap.nextReopenTimestamp
-            );
-        }
-
-        uint256 execPriceWad =
-            SessionPriceMath.realizedPriceWad(stockSoldRaw, quoteOutRaw, policy.stockDecimals, policy.quoteDecimals);
-
-        if (execPriceWad <= safeCeilingWad) {
-            return (IHooks.afterSwap.selector, 0);
-        }
-
-        if (params.amountSpecified > 0) {
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.EXACT_OUTPUT_IN_ESCROW_ZONE),
-                emergency,
-                SessionPriceMath.saturateUint128(execPriceWad),
-                SessionPriceMath.saturateUint128(safeCeilingWad),
-                snap.nextReopenTimestamp
-            );
-        }
-
-        uint256 stockSoldWad = SessionPriceMath.toWad(stockSoldRaw, policy.stockDecimals);
-        uint256 ceilingQuoteWad = FullMath.mulDiv(stockSoldWad, safeCeilingWad, WAD);
-        uint256 ceilingQuoteRaw = SessionPriceMath.fromWad(ceilingQuoteWad, policy.quoteDecimals);
-
-        if (quoteOutRaw <= ceilingQuoteRaw) {
-            return (IHooks.afterSwap.selector, 0);
-        }
-
-        uint256 excessQuoteRaw = quoteOutRaw - ceilingQuoteRaw;
-        uint256 escrowQuoteRaw = FullMath.mulDiv(excessQuoteRaw, policy.sellerEscrowRatioBps, BPS);
-        if (escrowQuoteRaw == 0) {
-            return (IHooks.afterSwap.selector, 0);
-        }
-
-        // Prevent escrow receipt from ever being assigned to a stateless Router contract (SC-H05)
-        if (!hasExplicitBeneficiary || hd.beneficiary == sender) {
-            revert SessionPolicyBlocked(
-                uint8(SituationCode.OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED),
-                emergency,
-                SessionPriceMath.saturateUint128(execPriceWad),
-                SessionPriceMath.saturateUint128(safeCeilingWad),
-                snap.nextReopenTimestamp
-            );
-        }
-
-        Currency quoteCurr = policy.isStockCurrency0 ? key.currency1 : key.currency0;
-        poolManager.take(quoteCurr, address(escrowVault), escrowQuoteRaw);
-
-        escrowVault.recordSellerEscrow(
-            poolId,
-            snap.nextReopenTimestamp,
-            hd.beneficiary,
-            quoteCurr,
-            !policy.isStockCurrency0,
-            snap.closePriceWad,
-            safeCeilingWad,
-            execPriceWad,
-            escrowQuoteRaw
-        );
-
-        return (IHooks.afterSwap.selector, SafeCast.toInt128(int256(escrowQuoteRaw)));
-    }
-
-    function _computeSwapFee(
-        SessionPolicy memory policy,
-        SessionSnapshot memory snap,
+        int24 tickSpacing,
         uint160 sqrtPriceX96,
-        uint128 liquidity,
-        uint256 evalSpotPriceWad
-    ) internal view returns (uint24) {
+        int24 currentTick,
+        uint128 liveLiquidity,
+        uint128 maxUsableLiq,
+        SwapParams calldata params,
+        SessionPolicy memory policy,
+        uint24 feePips
+    ) private view returns (uint256) {
+        uint160 estPostSqrtX96 = SessionPriceMath.simulateMultiTickPostSqrtPriceX96(
+            poolManager,
+            poolId,
+            tickSpacing,
+            sqrtPriceX96,
+            currentTick,
+            liveLiquidity,
+            maxUsableLiq,
+            params.zeroForOne,
+            params.amountSpecified,
+            params.sqrtPriceLimitX96,
+            feePips
+        );
+        return SessionPriceMath.sqrtPriceX96ToPriceWad(
+            estPostSqrtX96, policy.isStockCurrency0, policy.stockDecimals, policy.quoteDecimals
+        );
+    }
+
+    function _evaluateContinuousFee(
+        PoolId poolId,
+        SessionPolicy memory policy,
+        SessionSnapshot memory snap,
+        uint256 preSpotWad,
+        uint256 postSpotWad,
+        bool isBuyingStock
+    ) internal view returns (uint24 feePips, uint256 predictedFairPriceWad, int256 zPostWad) {
         if (snap.state == SessionState.REGULAR_OPEN) {
-            return policy.normalFeePips;
+            return (policy.normalFeePips, snap.closePriceWad, 0);
         }
+
+        // Clamp zero spot floor to 1 wei ($10^{-18}) so catastrophic dumps pay maxSurgeFeePips, never normalFeePips (fixes H-02)
+        uint256 safePreSpot = preSpotWad == 0 ? 1 : preSpotWad;
+        uint256 safePostSpot = postSpotWad == 0 ? 1 : postSpotWad;
 
         if (snap.state == SessionState.REOPEN_DECAY) {
+            uint256 liveClose = snap.closePriceWad;
+            if (liveClose == 0) return (policy.normalFeePips, 0, 0);
+
+            // Gap- and direction-aware LVR Dutch-auction reopen fee (fixes HIGH-04 Part 2):
+            // 1. Evaluates initial dislocation |rPreOpen| against the live Monday NYSE print so gaps >2% scale above reopenMaxFeePips;
+            // 2. Decays continuously to normalFeePips over reopenDecaySeconds (capturing opening LVR as LP fees);
+            // 3. Floors at the directional continuous curve for any trade pushing price AWAY from liveClose.
+            int256 rPreOpen = _safeLogRatioWad(preSpotWad, liveClose);
+            int256 rPostOpen = _safeLogRatioWad(postSpotWad, liveClose);
+            uint256 openSig = uint256(policy.lendingHaircutBps > 0 ? policy.lendingHaircutBps : 500) * 1e14;
+            int256 sOpen = isBuyingStock ? int256(1) : int256(-1);
+
+            uint256 absPreOpen = rPreOpen >= 0 ? uint256(rPreOpen) : uint256(-rPreOpen);
+            int256 uGapMag = int256((absPreOpen * WAD) / openSig);
+            uint24 gapSurgeStart = ContinuousCurveMath.computeContinuousPathFeePips(policy, 0, uGapMag, 0);
+            uint24 auctionCeiling = policy.reopenMaxFeePips > gapSurgeStart ? policy.reopenMaxFeePips : gapSurgeStart;
+
             uint40 anchor = snap.reopenAnchorTimestamp;
             uint256 elapsed = block.timestamp > anchor ? block.timestamp - anchor : 0;
-            if (elapsed >= policy.reopenDecaySeconds || policy.reopenMaxFeePips <= policy.normalFeePips) {
-                return policy.normalFeePips;
+            uint24 auctionDecayFee = policy.normalFeePips;
+            if (elapsed < policy.reopenDecaySeconds && auctionCeiling > policy.normalFeePips) {
+                uint256 remaining = policy.reopenDecaySeconds - elapsed;
+                uint256 extra = FullMath.mulDiv(
+                    uint256(auctionCeiling - policy.normalFeePips), remaining, policy.reopenDecaySeconds
+                );
+                auctionDecayFee = uint24(policy.normalFeePips + extra);
             }
-            uint256 remaining = policy.reopenDecaySeconds - elapsed;
-            uint256 extra =
-                FullMath.mulDiv(policy.reopenMaxFeePips - policy.normalFeePips, remaining, policy.reopenDecaySeconds);
-            return uint24(policy.normalFeePips + extra);
+
+            int256 uPreOpen = (sOpen * rPreOpen * IWAD) / int256(openSig);
+            int256 uPostOpen = (sOpen * rPostOpen * IWAD) / int256(openSig);
+            if (uPreOpen < 0) uPreOpen = 0;
+            if (uPostOpen < 0) uPostOpen = 0;
+            uint24 divergeOpenFee = ContinuousCurveMath.computeContinuousPathFeePips(policy, uPreOpen, uPostOpen, 0);
+
+            uint24 maxOpenFee = auctionDecayFee > divergeOpenFee ? auctionDecayFee : divergeOpenFee;
+            return (maxOpenFee, liveClose, (rPostOpen * IWAD) / int256(openSig));
         }
 
-        uint256 ref = snap.effectiveRefPriceWad;
-        if (ref == 0) return policy.normalFeePips;
+        // Off-Hours (`CLOSED` or `EXTENDED_HOURS`) Unified Continuous Peer-Correlation Curve (0.00 bps boundary jump — fixes MEDIUM-01)
+        uint256 anchorRefWad = policy.sectorId != bytes32(0) ? snap.closePriceWad : snap.effectiveRefPriceWad;
+        if (anchorRefWad == 0) {
+            return (policy.normalFeePips, 0, 0);
+        }
 
-        uint256 diff = evalSpotPriceWad > ref ? evalSpotPriceWad - ref : ref - evalSpotPriceWad;
-        uint256 devBps = FullMath.mulDiv(diff, BPS, ref);
-        uint256 bandBps = snap.state == SessionState.EXTENDED_HOURS ? policy.extendedBandBps : policy.safeBandBps;
+        int256 rPreWad = _safeLogRatioWad(preSpotWad, anchorRefWad);
+        int256 rPostWad = _safeLogRatioWad(postSpotWad, anchorRefWad);
 
-        uint256 surgeSpan = policy.maxSurgeFeePips - policy.normalFeePips;
-        uint256 devFeeExtra = 0;
-        if (devBps > bandBps) {
-            uint256 excessBps = devBps - bandBps;
-            if (excessBps >= 5000) {
-                devFeeExtra = surgeSpan;
+        (int256 hatPreWad, int256 hatPostWad, int256 peerOnlyHatWad, uint256 sigmaScaleWad) = sectorRegistry
+            .evaluatePeerPrediction(
+            policy.sectorId, poolId, snap.lastRegularCloseAt, policy.lendingHaircutBps, rPreWad, rPostWad
+        );
+        if (sigmaScaleWad == 0) sigmaScaleWad = 0.05e18;
+
+        int256 zPreWad = ((rPreWad - hatPreWad) * IWAD) / int256(sigmaScaleWad);
+        zPostWad = ((rPostWad - hatPostWad) * IWAD) / int256(sigmaScaleWad);
+
+        int256 sDir = isBuyingStock ? int256(1) : int256(-1);
+        int256 uPreWad = sDir * zPreWad;
+        int256 uPostWad = sDir * zPostWad;
+
+        // Prevent uncompensated catch-up LVR subsidy below normalFeePips when pushing inventory AWAY from close anchor (fixes HIGH-04 Part 1)
+        uint256 absRPre = rPreWad >= 0 ? uint256(rPreWad) : uint256(-rPreWad);
+        uint256 absRPost = rPostWad >= 0 ? uint256(rPostWad) : uint256(-rPostWad);
+        bool isConvergingToCloseAnchor = (sDir * rPreWad < 0) && (rPostWad == rPreWad || absRPost < absRPre);
+        if (!isConvergingToCloseAnchor) {
+            if (uPreWad < 0) uPreWad = 0;
+            if (uPostWad < 0) uPostWad = 0;
+        }
+
+        feePips = ContinuousCurveMath.computeContinuousPathFeePips(policy, uPreWad, uPostWad, peerOnlyHatWad);
+
+        int256 clampedHat = hatPostWad > 5e18 ? int256(5e18) : (hatPostWad < -5e18 ? int256(-5e18) : hatPostWad);
+        predictedFairPriceWad = FullMath.mulDiv(anchorRefWad, ContinuousCurveMath.expWad(clampedHat), WAD);
+    }
+
+    function _syncPoolLiquidityAndSectorDepth(PoolId poolId, uint128 addedLiq, uint128 removedLiq) internal {
+        uint128 postLiq = poolManager.getLiquidity(poolId);
+        SessionPolicy memory policy = registry.getPolicy(poolId);
+        if (!policy.enabled) {
+            _updatePoolLiquidityCheckpoint(poolId, postLiq, false, addedLiq, removedLiq);
+            return;
+        }
+
+        SessionSnapshot memory snap = oracleAdapter.evaluateSession(poolId, policy, 0);
+        bool isRegularLive = (snap.state == SessionState.REGULAR_OPEN || snap.state == SessionState.REOPEN_DECAY);
+        uint128 netRealRemovedLiq = _updatePoolLiquidityCheckpoint(poolId, postLiq, isRegularLive, addedLiq, removedLiq);
+
+        if (policy.sectorId != bytes32(0) && snap.closePriceWad > 0) {
+            uint256 activeTvlUsdWad = SessionPriceMath.virtualActiveTvlUsdWad(
+                postLiq, policy.stockDecimals, policy.quoteDecimals, snap.closePriceWad
+            );
+            uint256 netRealRemovedUsdWad = netRealRemovedLiq > 0
+                ? SessionPriceMath.virtualActiveTvlUsdWad(
+                    netRealRemovedLiq, policy.stockDecimals, policy.quoteDecimals, snap.closePriceWad
+                )
+                : 0;
+            sectorRegistry.commitPostLiquidityDepth(policy.sectorId, poolId, activeTvlUsdWad, netRealRemovedUsdWad);
+        }
+    }
+
+    function _updatePoolLiquidityCheckpoint(
+        PoolId poolId,
+        uint128 newSpotLiq,
+        bool isRegularLive,
+        uint128 addedLiq,
+        uint128 removedLiq
+    ) internal returns (uint128 netRealRemovedLiq) {
+        LiquidityCheckpoint storage chk = poolLiquidityCheckpoints[poolId];
+        uint40 now40 = uint40(block.timestamp);
+
+        if (addedLiq > 0) {
+            chk.sameTsAddedLiq = (chk.lastAddTs == now40)
+                ? SessionPriceMath.saturateUint128(uint256(chk.sameTsAddedLiq) + uint256(addedLiq))
+                : addedLiq;
+            chk.lastAddTs = now40;
+        }
+
+        if (removedLiq > 0) {
+            uint128 sameTs = (chk.lastAddTs == now40) ? chk.sameTsAddedLiq : 0;
+            if (removedLiq > sameTs) {
+                netRealRemovedLiq = removedLiq - sameTs;
+                if (sameTs > 0) chk.sameTsAddedLiq = 0;
             } else {
-                devFeeExtra = FullMath.mulDiv(surgeSpan, excessBps * excessBps, 5000 * 5000);
+                chk.sameTsAddedLiq = sameTs - removedLiq;
+                netRealRemovedLiq = 0;
             }
         }
 
-        // Pool-isolated virtual stock reserve `L / sqrtP` (immune to ERC-6909 Claim spoofing — SC-M05)
-        uint256 invFeeExtra = 0;
-        if (policy.initialStockReserve > 0 && liquidity > 0) {
-            uint256 virtualStock =
-                SessionPriceMath.virtualStockReserve(liquidity, sqrtPriceX96, policy.isStockCurrency0);
-            uint256 halfReserve = uint256(policy.initialStockReserve) / 2;
-            if (virtualStock < halfReserve) {
-                uint256 depleted = halfReserve - virtualStock;
-                invFeeExtra = FullMath.mulDiv(surgeSpan / 2, depleted, halfReserve);
-            }
+        if (chk.updatedAt == 0) {
+            chk.emaLiquidity = isRegularLive ? newSpotLiq : 0;
+            chk.lastSpotLiquidity = newSpotLiq;
+            chk.updatedAt = now40;
+            return netRealRemovedLiq;
         }
 
-        uint256 combined = uint256(policy.normalFeePips) + devFeeExtra + invFeeExtra;
-        return uint24(combined > policy.maxSurgeFeePips ? policy.maxSurgeFeePips : combined);
+        uint128 curEma = _computeLiveEmaLiquidity(chk);
+        // Ratchet EMA downward ONLY by net cross-block LP withdrawals (immune to both C-02 flash-LP and R2-M-01 out-of-range swap griefing)
+        if (netRealRemovedLiq > 0 && newSpotLiq < curEma) {
+            uint128 minAllowedEma = curEma > netRealRemovedLiq ? (curEma - netRealRemovedLiq) : 0;
+            curEma = newSpotLiq > minAllowedEma ? newSpotLiq : minAllowedEma;
+        }
+        chk.emaLiquidity = curEma;
+        chk.lastSpotLiquidity = newSpotLiq;
+        chk.updatedAt = now40;
     }
 
-    function _isSpotNearFairPrice(uint256 spotWad, uint256 fairWad, uint16 safeBandBps)
-        internal
-        pure
-        returns (bool)
-    {
-        if (fairWad == 0 || spotWad == 0) return false;
-        uint256 diff = spotWad > fairWad ? spotWad - fairWad : fairWad - spotWad;
-        uint256 maxAllowedDevBps = uint256(safeBandBps) * 2;
-        return FullMath.mulDiv(diff, BPS, fairWad) <= maxAllowedDevBps;
+    function _effectiveUsableLiquidity(PoolId poolId, uint128 liveLiq) internal view returns (uint128) {
+        LiquidityCheckpoint memory chk = poolLiquidityCheckpoints[poolId];
+        if (chk.updatedAt == 0) return 0;
+        uint128 emaLiq = _computeLiveEmaLiquidity(chk);
+        uint128 cap = chk.lastSpotLiquidity < emaLiq ? chk.lastSpotLiquidity : emaLiq;
+        return liveLiq < cap ? liveLiq : cap;
     }
 
-    function _extractBuyAmounts(BalanceDelta delta, bool isStockCurrency0)
-        internal
-        pure
-        returns (uint256 stockBoughtRaw, uint256 quotePaidRaw)
-    {
-        int128 a0 = delta.amount0();
-        int128 a1 = delta.amount1();
-        if (isStockCurrency0) {
-            stockBoughtRaw = a0 > 0 ? uint256(uint128(a0)) : 0;
-            quotePaidRaw = a1 < 0 ? uint256(uint128(-a1)) : 0;
+    function _computeLiveEmaLiquidity(LiquidityCheckpoint memory chk) internal view returns (uint128) {
+        if (chk.updatedAt == 0 || block.timestamp <= chk.updatedAt) return chk.emaLiquidity;
+        uint256 dt = block.timestamp - chk.updatedAt;
+        int256 negRatioWad = -int256(FullMath.mulDiv(dt, WAD, LIQ_EMA_TAU_SECONDS));
+        uint256 decayWad = ContinuousCurveMath.expWad(negRatioWad);
+        uint256 alphaWad = WAD - decayWad;
+        if (chk.lastSpotLiquidity >= chk.emaLiquidity) {
+            uint256 addPart = FullMath.mulDiv(uint256(chk.lastSpotLiquidity - chk.emaLiquidity), alphaWad, WAD);
+            uint256 next = uint256(chk.emaLiquidity) + addPart;
+            return next > type(uint128).max ? type(uint128).max : uint128(next);
         } else {
-            stockBoughtRaw = a1 > 0 ? uint256(uint128(a1)) : 0;
-            quotePaidRaw = a0 < 0 ? uint256(uint128(-a0)) : 0;
+            uint256 subPart = FullMath.mulDiv(uint256(chk.emaLiquidity - chk.lastSpotLiquidity), alphaWad, WAD);
+            return uint128(uint256(chk.emaLiquidity) - subPart);
         }
     }
 
-    function _extractSellAmounts(BalanceDelta delta, bool isStockCurrency0)
-        internal
-        pure
-        returns (uint256 stockSoldRaw, uint256 quoteOutRaw)
-    {
-        int128 a0 = delta.amount0();
-        int128 a1 = delta.amount1();
-        if (isStockCurrency0) {
-            stockSoldRaw = a0 < 0 ? uint256(uint128(-a0)) : 0;
-            quoteOutRaw = a1 > 0 ? uint256(uint128(a1)) : 0;
-        } else {
-            stockSoldRaw = a1 < 0 ? uint256(uint128(-a1)) : 0;
-            quoteOutRaw = a0 > 0 ? uint256(uint128(a0)) : 0;
-        }
+    function _safeLogRatioWad(uint256 spotWad, uint256 refWad) internal pure returns (int256) {
+        uint256 safeSpot = spotWad == 0 ? 1 : spotWad;
+        uint256 ratioWad = FullMath.mulDiv(safeSpot, WAD, refWad);
+        if (ratioWad == 0) ratioWad = 1;
+        return ContinuousCurveMath.lnWad(ratioWad);
     }
 
-    /// @dev Non-reverting assembly decoder for 96-byte `SwapHookData(address,bool,bool)` (fixes XL-I01 & SC-H05)
-    function _tryDecodeHookData(bytes calldata hookData, address fallbackSender)
-        internal
-        pure
-        returns (SwapHookData memory hd, bool hasExplicitBeneficiary)
-    {
-        hd.beneficiary = fallbackSender;
-        if (hookData.length == 96) {
-            uint256 w0;
-            uint256 w1;
-            uint256 w2;
-            assembly ("memory-safe") {
-                w0 := calldataload(hookData.offset)
-                w1 := calldataload(add(hookData.offset, 32))
-                w2 := calldataload(add(hookData.offset, 64))
-            }
-            // Validate canonical ABI encoding (clean upper 96 bits of address, booleans in {0,1})
-            if ((w0 >> 160) == 0 && w1 <= 1 && w2 <= 1) {
-                address parsedAddr = address(uint160(w0));
-                hd.confirmOffHoursPremium = (w1 == 1);
-                hd.lockForBuyerProtection = (w2 == 1);
-                if (parsedAddr != address(0)) {
-                    hd.beneficiary = parsedAddr;
-                    hasExplicitBeneficiary = true;
-                }
-            }
-        }
+    function _revertBlocked(
+        SituationCode code,
+        bool emergencyFlag,
+        uint256 currentWad,
+        uint256 boundWad,
+        uint40 resumeTs
+    ) internal pure {
+        revert SessionPolicyBlocked(
+            uint8(code),
+            emergencyFlag,
+            SessionPriceMath.saturateUint128(currentWad),
+            SessionPriceMath.saturateUint128(boundWad),
+            resumeTs
+        );
     }
 
-    function _tstorePreSpot(PoolId poolId, uint256 spotWad) internal {
-        bytes32 slot = keccak256(abi.encode(PRE_SPOT_TSLOT_SEED, PoolId.unwrap(poolId)));
+    function _decodeHookDataOrRevert(bytes calldata hookData) internal pure returns (SwapHookData memory hd) {
+        if (hookData.length != 64) revert InvalidSwapHookData();
+        uint256 w0;
+        uint256 w1;
         assembly ("memory-safe") {
-            tstore(slot, spotWad)
+            w0 := calldataload(hookData.offset)
+            w1 := calldataload(add(hookData.offset, 32))
         }
-    }
-
-    function _tloadAndClearPreSpot(PoolId poolId) internal returns (uint256 spotWad) {
-        bytes32 slot = keccak256(abi.encode(PRE_SPOT_TSLOT_SEED, PoolId.unwrap(poolId)));
-        assembly ("memory-safe") {
-            spotWad := tload(slot)
-            tstore(slot, 0)
-        }
+        if (w0 > 1 || w1 > 1_000_000) revert InvalidSwapHookData();
+        hd.enforceMaxFeeGuard = (w0 == 1);
+        hd.maxAcceptableFeePips = uint24(w1);
     }
 
     // Unused IHooks stubs
@@ -691,25 +589,21 @@ contract SessionAwarePricingHook is IHooks, ISessionTypes {
         revert HookCallbackNotImplemented();
     }
 
-    function afterAddLiquidity(
-        address,
-        PoolKey calldata,
-        ModifyLiquidityParams calldata,
-        BalanceDelta,
-        BalanceDelta,
-        bytes calldata
-    ) external pure override returns (bytes4, BalanceDelta) {
+    function beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+        external
+        pure
+        override
+        returns (bytes4)
+    {
         revert HookCallbackNotImplemented();
     }
 
-    function afterRemoveLiquidity(
-        address,
-        PoolKey calldata,
-        ModifyLiquidityParams calldata,
-        BalanceDelta,
-        BalanceDelta,
-        bytes calldata
-    ) external pure override returns (bytes4, BalanceDelta) {
+    function beforeRemoveLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+        external
+        pure
+        override
+        returns (bytes4)
+    {
         revert HookCallbackNotImplemented();
     }
 

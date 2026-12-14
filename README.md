@@ -1,67 +1,81 @@
-# Uniswap v4 Session-Aware Pricing & Contingent Escrow Standard (`#26297` — Audited V2.1)
+# Uniswap v4 Session-Aware Continuous Peer-Correlation Pricing Standard (`#26297` — Audited Zero-Custody V3.1)
 
-Reference implementation, empirical equity weekend/holiday gap calibrator, ERC-7751 wallet decoder SDK, and governance RFC/Grant specifications for **Session-Aware Tokenized Equity Pricing on Uniswap v4** ([Uniswap Governance Forum #26297](https://gov.uniswap.org/t/discussion-should-v4-hooks-on-robinhood-chain-standardize-session-aware-pricing/26297)).
+Reference implementation, US-exchange 30-day ADV & 2-factor Woodbury-Kalman peer-correlation calibrator, ERC-7751 wallet decoder SDK, and governance RFC specifications for **Zero-Custody Session-Aware Tokenized Equity Pricing on Uniswap v4** ([Uniswap Governance Forum #26297](https://gov.uniswap.org/t/discussion-should-v4-hooks-on-robinhood-chain-standardize-session-aware-pricing/26297)).
 
-> **Interactive Live Testnet Demo (No Wallet Required)**: **[https://wuhuplus-svg.github.io/uniswap-session-pricing/](https://wuhuplus-svg.github.io/uniswap-session-pricing/)** — Connects directly to our deployed contracts on **Robinhood Chain Testnet (`46630`)** for live `eth_call` ERC-7751 `WrappedError` unwrapping, 16-bracket seller escrow simulation, and 1-click wallet `tHIMS / tUSDG` swaps.
+## Why Zero-Custody V3.1 Exists
 
-## Why V2.1 Exists (Beyond Brute-Force Hard Price Collars)
+Tokenized equities trade `24/7` on-chain (e.g., Robinhood Chain `4663` / Testnet `46630`), while reference U.S. exchanges (NYSE / Nasdaq) close for **`65.5 hours`** every regular weekend (Friday `16:00 ET` $\rightarrow$ Monday `09:30 ET`) and **`89.5 hours`** on 3-day holiday weekends:
+- **External router wrappers (`GuardedSwapRouter`)** can be bypassed by calling `PoolManager` directly.
+- **Brute-force hard price collars** halt trading completely (`REVERT`) whenever genuine weekend macro/sector news shifts fair value (such as the real `2026-11-20 -> 2026-11-23` AI sector weekend rally where `NVDA` gapped `+33.07%` and `NBIS` gapped `+35.28%`), while still failing to protect LPs from Monday `09:30:00 ET` opening LVR sniping.
+- **Post-trade proceeds escrow** breaks DeFi atomic finality and aggregator composability.
+- **Single-stock dynamic fee curves** cannot distinguish a genuine weekend sector rally (`NVDA +33%, CRWV +29%, NBIS +35%`) from an isolated thin-float corner squeeze (`BONER/HIMS $28.84 -> $132.00` while healthcare peers sit at `0%`).
 
-Tokenized equities trade `24/7` on-chain (e.g., Robinhood Chain `4663` / Testnet `46630`), while reference exchanges (NYSE/Nasdaq) close for **`65.5 hours`** every standard weekend (Friday `16:00 ET` $\rightarrow$ Monday `09:30 ET`), **`89.5 hours`** on 3-day holiday weekends, and **`41.5 hours`** on mid-week federal holidays.
-- **Router wrappers (`GuardedSwapRouter`)** can be bypassed by calling `PoolManager` or `UniversalRouter` directly.
-- **Brute-force hard price caps** halt trading completely whenever real weekend news shifts fair value beyond a static band.
+### Core V3.1 Innovations (100% Atomic Finality, Zero Token Custody, $C^\infty$ Continuous)
 
-Our **V2.1 Native Uniswap v4 Hook Standard** preserves continuous `24/7` price discovery while neutralizing off-hours pump-and-dump extraction (such as the `$28.84 -> $132.64` BONER/HIMS weekend squeeze):
-1. **Bidirectional Elastic Surge Fees (`±safeBand`) + Upward Retail Soft Guardrail (`+safeBand`)**: Post-impact deviation + pool-isolated virtual stock inventory (`L / sqrtP`) dynamic LP fees (`beforeSwap`), paired with EIP-1153 transient-storage oversell-split protection.
-2. **Dual-Bound Zero-Insolvency 16-Bracket Seller Escrow (`afterSwapReturnDelta`)**: Escrows `75%–80%` of net post-fee off-hours seller windfalls above `safeCeiling` until Monday's latched `09:30 ET` NYSE print (`O(16)` constant-gas settlement). Verified moves unlock `100%` to sellers; falsified bubbles donate `65%+` back to v4 LPs (`poolManager.donate()`, protected against same-block JIT LP sniping) and allocate `35%` to locked-share victim buyers under regressive price-tiered caps (`50%` down to `15%`).
-3. **One-Way High-Depth Cross-Chain Witness (`SessionOracleAdapter`)**: Ignores external pumps when local pools are calm; raises the freeze floor during local rallies *only* when deep external venues (`TVL >= $5M`) confirm a genuine global move.
-4. **Dual-Ticker Lending Isolation (`SessionLendingOracle`)**: Prevents *"pump spot without selling, borrow cash against inflated collateral"* attacks while capping off-hours grace (`<= 3%`, `<= 95%` LTV) so severe `24/7` crypto collateral crashes remain liquidatable.
-5. **96-Hour Timelocked Governance (`TimelockedPolicyRegistry`)**: Enforces `>= 96h` (4-day) delay + Regular-Open execution gate on risk relaxation, plus a transparent one-way emergency tightening ratchet (`isEmergencyOverride`).
+1. **US-Exchange 30-Day ADV $\times$ Spot-Invariant On-Chain Pool Depth Shrinkage**:
+   $$\tilde{w}_j = \underbrace{\frac{\text{ADV}_{j,\text{US-30d}}}{\sum_{m=1}^{N}\text{ADV}_{m,\text{US-30d}}}}_{u_j \text{ (TradFi leadership)}} \cdot \underbrace{\frac{L_j}{L_j + L_0}}_{c_j \text{ (On-chain depth credibility)}}$$
+   On-chain wash trading cannot inflate $u_j$ (anchored to NYSE/Nasdaq 30-day dollar volume), while active virtual pool depth $L_j = 2 L_{\text{EMA}} \sqrt{P_{\text{close}}}$ is 100% invariant to spot pumps/dumps and ratchets downward instantaneously on LP withdrawal (`afterRemoveLiquidity`), defeating both flash-LP depth spoofing and thin-pool pseudo-bellwether attacks.
+2. **Flash-Loan-Proof ADV-Weighted 2-Factor Woodbury-Kalman Predictor (`SectorCorrelationRegistry.sol`)**:
+   Evaluates conditional sector-implied fair return $\hat{r}_i$ and standardized residual $z_i = (r_i - \hat{r}_i)/\sigma_i$ in `O(N)` (`N <= 8`) closed-form `2x2` integer arithmetic (`det >= 1e36` guaranteed by Cauchy-Schwarz; zero matrix inversion loops). Continuous-time piecewise-constant EMAs (`tau = 15 min`) keyed per member to `lastRegularCloseAt` give **strictly `0` weight (`dt == 0`) to same-block flash loans** and preserve weekend crash signals through Monday's `09:30 ET` first-print auction.
+3. **$C^\infty$ Softplus Path-Integrated Sigmoid Continuous LP Fee (`ContinuousCurveMath.sol`)**:
+   - Exact equilibrium identity: $f(u = 0) \equiv f_{\text{base}}$ (`5.00 bps` via closed-form shift $w_0 = \ln\!\frac{f_{\max}-f_{\text{base}}}{f_{\text{base}}-f_{\min}}$).
+   - **Small-weight solo pump (`NBIS +25%`, peers `0%`)**: `558.78 bps` path-avg / `2,806.67 bps` (`28.07%`) marginal fee.
+   - **Heavyweight bellwether lead (`NVDA +25%`, small-caps `0%`)**: `99.19 bps` path-avg (`5.63x` gentler) and automatically lifts `NBIS`'s predicted fair price $\hat{P}_{\text{NBIS}}$.
+   - **Mean-reversion arbitrage (`u < 0` converging toward close)**: Smoothly discounts toward `1.00 bp` (`0.01%`) to incentivize bubble popping without subsidizing catch-up LVR below `5.00 bps`.
+   - **Multi-Tick JIT-Proof Impact & Log-Price Antiderivative Additivity**: `beforeSwap` traverses `TickBitmap` steps via 2-pass net-of-fee `SwapMath.computeSwapStep` capped by flash-loan-proof EMA liquidity (`min(stepLiquidity, emaLiquidity)`), preventing single-tick JIT flash-LP wraps and swap-splitting fee evasion.
+   - **100% Aggregator Compatibility**: Empty `hookData` (`""`) **never reverts** during off-hours (`0` halts across `440` real stock-weekend closures; `6.41 bps` median fee; `97.73%` of real weekends `<= 30 bps`). Smart wallets can optionally pass 64-byte `SwapHookData(true, maxAcceptableFeePips)` for human-readable ERC-7751 fee-cap alerts across all session states.
+4. **Self-Pump-Immune Lending Oracle (`SessionLendingOracle.sol`)**:
+   Evaluates `peerOnlyHatWad` (strictly excluding the target pool itself), freezes stale borrows during `REOPEN_AWAITING_FEED`, and caps off-hours collateral at `min(peerFair, regularClose)` so pumping `HIMS` or `NBIS` `+350%` moves its borrowing collateral price by **`$0.00`**.
+5. **96-Hour Timelocked Governance (`TimelockedPolicyRegistry.sol`)**:
+   Enforces `>= 96h` timelocks on both pool fee curves and sector basket updates, a complete 13-condition regular-open relaxation gate, immutable post-init wiring, and a one-way emergency guardian ratchet.
 
 ---
 
 ## Live Deployment — Robinhood Chain Testnet (Chain ID `46630`)
 
-Deployed against the canonical Uniswap v4 `PoolManager` (`0x8366a39CC670B4001A1121B8F6A443A643e40951`) and verified with live Sunday NYSE-weekend guarded swaps & `afterSwapReturnDelta` 80% seller windfall escrow:
+Interactive Simulator & Wallet ERC-7751 Decoder: **https://wuhuplus-svg.github.io/uniswap-session-pricing/**
+
+Deployed against the canonical Uniswap v4 `PoolManager` (`0x8366a39CC670B4001A1121B8F6A443A643e40951`) and verified on-chain with live `tNBIS` + `tNVDA` AI Compute sector peer-correlation swaps (`$0.00` held/escrowed funds, 100% atomic finality):
 
 | Contract / Live Transaction | Address / Tx Hash (`explorer.testnet.chain.robinhood.com`) | Block |
-|---|---|---:|
-| **`SessionAwarePricingHook`** (`CREATE2` flags `0x1AC4`) | [`0xd7C3acB24fAf5da6113A108e12820E166B055Ac4`](https://explorer.testnet.chain.robinhood.com/address/0xd7C3acB24fAf5da6113A108e12820E166B055Ac4) | `164641287` |
-| **`EscrowSettlementVault`** (16-Bracket Dual-Bound Vault) | [`0x4dAE6E797c1CF663618c46052623863baFd23994`](https://explorer.testnet.chain.robinhood.com/address/0x4dAE6E797c1CF663618c46052623863baFd23994) | `164641189` |
-| **`SessionOracleAdapter`** (2026–2027 NYSE Bitmaps) | [`0x6EdC5621593ba24A873ec288900C1EaeB203F972`](https://explorer.testnet.chain.robinhood.com/address/0x6EdC5621593ba24A873ec288900C1EaeB203F972) | `164641170` |
-| **`TimelockedPolicyRegistry`** (`96h` Timelock + Ratchet) | [`0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D`](https://explorer.testnet.chain.robinhood.com/address/0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D) | `164641084` |
-| **`SessionLendingOracle`** (Bubble-Isolated Collateral) | [`0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e`](https://explorer.testnet.chain.robinhood.com/address/0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e) | `164641214` |
-| **Live `tHIMS / tUSDG` v4 Pool Init** (`$28.84` Close) | [`0xd0b6d3ecb73370168e3f76612a15b881ca0b1773521528c5736f432779e221eb`](https://explorer.testnet.chain.robinhood.com/tx/0xd0b6d3ecb73370168e3f76612a15b881ca0b1773521528c5736f432779e221eb) | `164644391` |
-| **Live Weekend Rally Buy + Buyer Share Lock** | [`0x6a8eb49554058f9f1ddcb9f5b2fa337f2bb500ec856ed1577ec94faacaaa385a`](https://explorer.testnet.chain.robinhood.com/tx/0x6a8eb49554058f9f1ddcb9f5b2fa337f2bb500ec856ed1577ec94faacaaa385a) | `164644535` |
-| **Live Weekend Seller Dump + `14,758.39 tUSDG` Escrow** | [`0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd`](https://explorer.testnet.chain.robinhood.com/tx/0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd) | `164644547` |
+| :--- | :--- | ---: |
+| **`SessionAwarePricingHook`** (`CREATE2` flags `0x15C0`, Zero-Custody) | [`0x74F38d293ceA8f5C41Ef0157BD2Fb974a0ff95c0`](https://explorer.testnet.chain.robinhood.com/address/0x74F38d293ceA8f5C41Ef0157BD2Fb974a0ff95c0) | `165120853` |
+| **`SectorCorrelationRegistry`** (`2x2` Woodbury-Kalman Peer Predictor) | [`0xFafF1E212Ff537cfdBA50b39C204e48000d0aBEd`](https://explorer.testnet.chain.robinhood.com/address/0xFafF1E212Ff537cfdBA50b39C204e48000d0aBEd) | `165120763` |
+| **`SessionOracleAdapter`** (2026–2027 NYSE Bitmaps + Reopen Latch) | [`0x9E32b8c63fE4f54F506704243a851EF3a65917b1`](https://explorer.testnet.chain.robinhood.com/address/0x9E32b8c63fE4f54F506704243a851EF3a65917b1) | `165120734` |
+| **`TimelockedPolicyRegistry`** (`96h` Timelock + 13-Field Gate) | [`0xF28680Cd17Bd20b7eF50977E1e1e7313021ADbd1`](https://explorer.testnet.chain.robinhood.com/address/0xF28680Cd17Bd20b7eF50977E1e1e7313021ADbd1) | `165120712` |
+| **`SessionLendingOracle`** (`excludeSelf` Isolated Collateral Oracle) | [`0x01f099358fE1CBe1453e37d2c13b33ADca3A3322`](https://explorer.testnet.chain.robinhood.com/address/0x01f099358fE1CBe1453e37d2c13b33ADca3A3322) | `165120784` |
+| **Live `tNBIS + tNVDA` AI Sector Basket Init** | [`0x93ea3084b8e711de277dca6d1efa6f39a0fb45a42e0825aa277facba1d6e06d0`](https://explorer.testnet.chain.robinhood.com/tx/0x93ea3084b8e711de277dca6d1efa6f39a0fb45a42e0825aa277facba1d6e06d0) | `165121631` |
+| **Live Off-Hours `tNBIS` Solo Pump Swap** (`$84.29 -> $124.42`, `0` Escrow) | [`0xa73449e46171998a7d64e2eb482c9dc6ba091a565bcbe7b3871309f2e27e9bee`](https://explorer.testnet.chain.robinhood.com/tx/0xa73449e46171998a7d64e2eb482c9dc6ba091a565bcbe7b3871309f2e27e9bee) | `165121697` |
 
-*(During the live Sunday closed-market execution, spot surged from `$28.84` past the `$31.4356` `safeCeiling` to `$47.52`, triggering the `30.00%` dynamic LP surge fee, physically escrowing **`14,758.39 tUSDG`** of unverified seller windfall proceeds inside `EscrowSettlementVault`, and isolating `SessionLendingOracle` collateral borrow valuation at **`$26.2444`**.)*
+*(In the live Robinhood Testnet off-hours execution while `tNVDA` (`93.79%` ADV weight) sat at `$127.53` (`0%`), pumping `tNBIS` from `$84.29` to `$124.42` yielded a sector-predicted fair price of **`$87.23`** (`z = +8.90σ`), escalated the marginal buy fee to **`49.625%`** (`496,250 pips`), discounted mean-reversion sells to **`1.00 bp`** (`100 pips`), held **`$0.00`** in escrow, and kept `SessionLendingOracle` collateral valuation completely isolated at **`$80.0755`**.)*
 
 ---
 
 ## Repository Structure
 
-- `contracts/` — Foundry Solidity suite built on `Uniswap/v4-core` (`Solc 0.8.26`, `cancun` EVM):
-  - `src/SessionAwarePricingHook.sol` — Native Uniswap v4 Hook (`afterInitialize`, `beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `afterSwap`, `afterSwapReturnDelta`)
-  - `src/EscrowSettlementVault.sol` — Dual-bound 16-bracket escrow, locked-share buyer relief & anti-JIT `PoolManager.donate()` vault
-  - `src/oracle/SessionOracleAdapter.sol` & `src/libraries/NYSECalendar.sol` — Multi-year US Eastern DST + holiday bitmaps, persistent `09:30 ET` reopen print latching & one-way cross-chain witness
-  - `src/lending/SessionLendingOracle.sol` — Bubble-isolated lending valuation & 95%-capped two-leg liquidation guard
+- `contracts/` — Foundry Solidity suite built on `Uniswap/v4-core` (`Solc 0.8.26`, `cancun` EVM, `via_ir = true`):
+  - `src/SessionAwarePricingHook.sol` — Zero-custody, zero-LP-lockup v4 Hook (`afterInitialize | afterAddLiquidity | afterRemoveLiquidity | beforeSwap | afterSwap`, flags `0x15C0`, all return-delta flags `false`)
+  - `src/oracle/SectorCorrelationRegistry.sol` — 8-asset bit-packed cross-block EMA & `2x2` Woodbury-Kalman peer predictor
+  - `src/libraries/ContinuousCurveMath.sol` & `src/libraries/SessionPriceMath.sol` — Full-`uint256` `lnWad`, `expWad`, `softplusWad`, spot-invariant virtual TVL, and multi-tick `SwapMath` post-price simulator
+  - `src/oracle/SessionOracleAdapter.sol` & `src/libraries/NYSECalendar.sol` — Multi-year US Eastern DST + holiday bitmaps & `09:30 ET` reopen print latching
+  - `src/lending/SessionLendingOracle.sol` — Self-pump-immune peer-isolated lending valuation & 95%-capped liquidation guard
   - `src/TimelockedPolicyRegistry.sol` — 96h timelock, regular-open relaxation gate & one-way guardian ratchet
-  - `script/DeployRobinhoodTestnet.s.sol` & `script/RunLiveWeekendDemo.s.sol` — CREATE2 hook flag miner, role-separated setup & live Robinhood Chain Testnet (`46630`) weekend swap + escrow runner
-- `calibration/` — Empirical U.S. equity weekend/holiday close-to-reopen gap calibration engine (`12` tickers $\times$ `167` closures = `2,004` observations)
-- `sdk/` — Zero-dependency TypeScript/ESM ERC-7751 `WrappedError` decoder, 96-byte `SwapHookData` encoder, and 16-bracket preview SDK
-- `docs/` — Ready-to-publish Uniswap Governance `#26297` reply & `[RFC]`, Uniswap Foundation Grant + UFSF + DAO RFP proposal, and Business Playbook
+- `calibration/` — Empirical US equity (`NBIS` AI Compute basket & `HIMS` Digital Health basket) 30-day ADV & ADV-weighted 2-factor covariance calibrator (`440` + `432` stock-weekend closures)
+- `sdk/` — Zero-dependency TypeScript/ESM ERC-7751 `WrappedError` decoder, 64-byte opt-in `SwapHookData` encoder, `predictPeerReturn2x2`, and Softplus continuous fee simulator (`0-pip` Solidity parity)
+- `web/` — Zero-dependency interactive browser simulator for the `2x2` Woodbury-Kalman peer predictor, Softplus continuous fee curve, and ERC-7751 wallet decoder
+- `docs/` — Governance `#26297` `[RFC]`, UFSF / Security Audit Proposal, and Business Playbook
 
 ---
 
 ## Quick Verification
 
 ```bash
-# 1. Smart Contract Adversarial, Solvency & Multi-Decimal Tests (10/10 tests)
+# 1. Smart Contract Adversarial, JIT Flash-LP, Reopen, Multi-Decimal & Math Tests (15/15 tests)
 cd contracts && forge test -vv
 
-# 2. 12-Equity Historical Weekend & Holiday Gap Calibration (2,004 closures)
+# 2. US-Exchange 30d ADV & 440-Weekend Peer-Correlation Calibration Verifier
 cd .. && python3 calibration/gap_calibrator.py --verify
 
-# 3. Wallet ERC-7751 Error Unwrapper & Preview SDK Build + Tests (3/3 tests)
+# 3. Wallet ERC-7751 Error Unwrapper, 2x2 Predictor & Softplus Path-Integral SDK Tests (4/4 tests)
 cd sdk && npm test
 ```

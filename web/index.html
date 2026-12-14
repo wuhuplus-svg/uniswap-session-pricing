@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Uniswap v4 Session-Aware Pricing &amp; Escrow Standard — Live Robinhood Testnet (46630)</title>
+  <title>Uniswap v4 Session-Aware Continuous Peer-Correlation Pricing (V3.1 Zero-Custody)</title>
   <style>
     :root {
       --bg: #070b14;
@@ -13,13 +13,9 @@
       --text: #e6edf7;
       --muted: #8ea0c0;
       --accent: #ff007a;
-      --accent-soft: rgba(255, 0, 122, 0.14);
       --green: #10b981;
-      --green-soft: rgba(16, 185, 129, 0.14);
       --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.15);
       --blue: #38bdf8;
-      --blue-soft: rgba(56, 189, 248, 0.14);
       --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
     }
@@ -31,773 +27,457 @@
       line-height: 1.55;
       padding-bottom: 64px;
     }
-    a { color: var(--blue); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .container { max-width: 1220px; margin: 0 auto; padding: 0 20px; }
-
+    .container { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
     header {
       border-bottom: 1px solid var(--border);
-      background: rgba(7, 11, 20, 0.85);
+      background: rgba(7, 11, 20, 0.88);
       backdrop-filter: blur(10px);
-      position: sticky;
-      top: 0;
-      z-index: 20;
-    }
-    .topbar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
       padding: 14px 0;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
     .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      border: 1px solid var(--border);
-      background: var(--panel);
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.14); color: #34d399;
     }
-    .pill.live { border-color: rgba(16, 185, 129, 0.4); background: var(--green-soft); color: #34d399; }
-    .pill.closed { border-color: rgba(245, 158, 11, 0.45); background: var(--amber-soft); color: #fbbf24; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
-
-    .hero { padding: 34px 0 22px; }
-    .hero h1 { font-size: 28px; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 10px; }
-    .hero p { color: var(--muted); max-width: 900px; font-size: 15px; }
-    .hero-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
-
+    .hero { padding: 30px 0 18px; }
+    .hero h1 { font-size: 26px; font-weight: 800; margin-bottom: 8px; }
+    .hero p { color: var(--muted); max-width: 920px; font-size: 14.5px; }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 22px; }
     .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 9px 16px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--panel-alt);
-      color: var(--text);
-      font-weight: 600;
-      font-size: 13.5px;
-      cursor: pointer;
-      transition: all 0.15s ease;
+      padding: 8px 14px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--panel-alt); color: var(--text); font-weight: 600; font-size: 13px; cursor: pointer;
     }
-    .btn:hover { border-color: #3b5284; background: #192542; text-decoration: none; }
+    .btn:hover { border-color: #3b5284; background: #192542; }
     .btn.primary { background: linear-gradient(135deg, #ff007a, #d90068); border-color: #ff2a8f; color: #fff; }
-    .btn.primary:hover { filter: brightness(1.08); }
-    .btn.blue { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-    .metrics-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 14px;
-      margin: 18px 0 26px;
-    }
+    .grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 18px; margin-bottom: 18px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
     .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 18px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; padding: 20px;
     }
-    .metric-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .metric-val { font-size: 24px; font-weight: 800; font-family: var(--mono); margin: 6px 0 4px; }
-    .metric-sub { font-size: 12px; color: var(--muted); }
-
-    .two-col {
-      display: grid;
-      grid-template-columns: 1.08fr 0.92fr;
-      gap: 18px;
-      margin-bottom: 22px;
+    .card h2 { font-size: 16px; margin-bottom: 14px; color: #fff; }
+    .slider-row { margin-bottom: 13px; }
+    .slider-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+    .slider-head span.meta { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .metrics { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 16px; }
+    .metric {
+      background: var(--panel-alt); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px;
     }
-    @media (max-width: 940px) { .two-col { grid-template-columns: 1fr; } }
-
-    .section-title {
-      font-size: 17px;
-      font-weight: 700;
-      margin-bottom: 6px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
+    .metric .label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .metric .val { font-size: 20px; font-weight: 700; font-family: var(--mono); margin-top: 4px; }
+    .codebox {
+      background: #060912; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; font-family: var(--mono); font-size: 12px; color: #93c5fd; overflow-x: auto; white-space: pre-wrap;
     }
-    .section-desc { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
-
-    .console-box {
-      background: #060911;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px;
-      font-family: var(--mono);
-      font-size: 12.5px;
-      color: #cbd5e1;
-      min-height: 205px;
-      max-height: 360px;
-      overflow-y: auto;
-      white-space: pre-wrap;
-      word-break: break-all;
-      margin-top: 12px;
-    }
-    .wallet-modal {
-      margin-top: 12px;
-      border-radius: 12px;
-      border: 1px solid rgba(255, 0, 122, 0.45);
-      background: linear-gradient(180deg, rgba(255, 0, 122, 0.09), rgba(14, 21, 38, 0.95));
-      padding: 15px;
-      display: none;
-    }
-    .wallet-modal.show { display: block; }
-    .wallet-modal h4 { color: #ff6eb4; font-size: 14px; margin-bottom: 8px; }
-    .kv-row { display: flex; justify-content: space-between; font-size: 12.5px; padding: 4px 0; border-bottom: 1px dashed rgba(255,255,255,0.07); }
-    .kv-row span:last-child { font-family: var(--mono); font-weight: 600; }
-
-    .control-group { margin-bottom: 14px; }
-    .control-group label {
-      display: flex;
-      justify-content: space-between;
-      font-size: 13px;
-      color: var(--muted);
-      margin-bottom: 5px;
-    }
-    .control-group label strong { color: var(--text); font-family: var(--mono); }
-    select, input[type="number"], input[type="text"] {
-      width: 100%;
-      background: var(--panel-alt);
-      border: 1px solid var(--border);
-      color: var(--text);
-      padding: 8px 11px;
-      border-radius: 8px;
-      font-size: 13.5px;
-      font-family: var(--mono);
-    }
-    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
-
-    .bar-stack {
-      display: flex;
-      height: 22px;
-      border-radius: 8px;
-      overflow: hidden;
-      background: #090e1a;
-      border: 1px solid var(--border);
-      margin: 12px 0;
-    }
-    .bar-seg { height: 100%; transition: width 0.2s ease; }
-
-    .sim-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 10px;
-      margin-top: 10px;
-    }
-    .sim-stat {
-      background: var(--panel-alt);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-    }
-    .sim-stat .k { font-size: 11.5px; color: var(--muted); }
-    .sim-stat .v { font-size: 16px; font-weight: 700; font-family: var(--mono); margin-top: 2px; }
-
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
-    td.mono { font-family: var(--mono); font-size: 12px; }
-    .tag {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 600;
-      font-family: var(--mono);
-      background: var(--blue-soft);
-      color: var(--blue);
+    textarea.hex-in {
+      width: 100%; min-height: 68px; background: #060912; color: #e6edf7;
+      border: 1px solid var(--border); border-radius: 9px; padding: 10px;
+      font-family: var(--mono); font-size: 12px; margin-bottom: 10px;
     }
   </style>
 </head>
 <body>
   <header>
     <div class="container topbar">
-      <div class="brand">
-        <span style="color:var(--accent);font-size:20px;">◈</span>
-        <span>Uniswap v4 Session-Aware Pricing &amp; Escrow</span>
-        <span class="tag">Gov #26297 · V2.1 Audited</span>
-      </div>
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span class="pill live"><span class="dot"></span> Robinhood Testnet (46630) · Block <span id="liveBlock">Loading...</span></span>
-        <span class="pill closed" id="sessionBadge">Session: Reading RPC...</span>
-        <button class="btn" id="connectBtn" onclick="connectWallet()">Connect Wallet (46630)</button>
-      </div>
+      <div style="font-weight:700;">Uniswap v4 Session-Aware Pricing (#26297 — Audited V3.1 Zero-Custody)</div>
+      <div class="pill">Zero Custody &bull; C&infin; Softplus-Sigmoid &bull; US-30d-ADV &times; Spot-Invariant Depth</div>
     </div>
   </header>
 
   <main class="container">
     <section class="hero">
-      <h1>Live On-Chain RWA Session Pricing &amp; 16-Bracket Seller Escrow</h1>
+      <h1>Cross-Sectional Peer-Correlation Continuous LP Fee Simulator</h1>
       <p>
-        Non-bypassable Uniswap v4 Hook deployed on <strong>Robinhood Chain Testnet (Chain ID 46630)</strong> against the canonical v4
-        <code>PoolManager</code>. Instead of freezing 24/7 markets with a brute-force price cap, our hook applies bidirectional elastic surge LP fees,
-        an ERC-7751 wallet soft guardrail, bubble-isolated lending valuations, and <code>afterSwapReturnDelta</code> contingent seller windfall escrow settled at Monday's <code>09:30 ET</code> NYSE reopen.
+        100% atomic finality (<code>afterSwapReturnDelta = false</code>, zero withheld seller proceeds, zero reverts on empty <code>hookData</code>).
+        Fundamental peer weights come from real NYSE/Nasdaq 30-day average dollar volume (<code>NVDA $51.3B/d</code> vs <code>NBIS $3.4B/d</code>)
+        attenuated continuously by spot-invariant active virtual depth <code>L_j / (L_j + $1M)</code>.
       </p>
-      <div class="hero-links">
-        <a class="btn primary" href="https://github.com/wuhuplus-svg/uniswap-session-pricing" target="_blank" rel="noopener">GitHub Repository (MIT)</a>
-        <a class="btn blue" href="https://explorer.testnet.chain.robinhood.com/address/0xd7C3acB24fAf5da6113A108e12820E166B055Ac4" target="_blank" rel="noopener">Hook Contract on Explorer ↗</a>
-        <a class="btn" href="https://explorer.testnet.chain.robinhood.com/tx/0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd" target="_blank" rel="noopener">Live 14,758 tUSDG Escrow Tx ↗</a>
-        <button class="btn" onclick="refreshOnChainState()">↻ Refresh Live RPC State</button>
+      <div class="presets">
+        <button class="btn primary" onclick="applyPreset('nbis_solo')">1. Small-Weight NBIS Solo +25% Pump</button>
+        <button class="btn" onclick="applyPreset('nvda_lead')">2. Heavy-Weight NVDA +25% Bellwether Lead</button>
+        <button class="btn" onclick="applyPreset('nov20_rally')">3. Real 2026-11-20 AI Sector Rally (+33%..+35%)</button>
+        <button class="btn" onclick="applyPreset('arb_revert')">4. Mean-Reversion Sell (+25% &rarr; +10%)</button>
+        <button class="btn" onclick="applyPreset('thin_spoof')">5. Thin-Pool ($40k) NVDA Spoof Guard</button>
       </div>
     </section>
 
-    <!-- Live RPC Metrics -->
-    <section class="metrics-grid">
+    <section class="grid">
       <div class="card">
-        <div class="metric-label">Live Pool Spot (tHIMS / tUSDG)</div>
-        <div class="metric-val" id="mSpot">$47.52</div>
-        <div class="metric-sub">NYSE Fri Close: <strong id="mClose">$28.84</strong> · Safe Ceiling (+9%): <strong id="mCeiling">$31.44</strong></div>
+        <h2>AI Cloud &amp; Compute Sector Off-Hours Returns (vs. Friday 16:00 ET Close)</h2>
+        <div class="slider-row">
+          <div class="slider-head">
+            <strong>Target Pool: <select id="targetSelect" onchange="recompute()" style="background:#131c31;color:#fff;border:1px solid #2b3e66;border-radius:6px;padding:2px 6px;">
+              <option value="0">NBIS ($84.29 Close, 3.29% US ADV)</option>
+              <option value="4">NVDA ($127.53 Close, 49.61% US ADV)</option>
+            </select></strong>
+            <span class="meta" id="dirLabel">Trade: BUY (+1)</span>
+          </div>
+          <div class="slider-head" style="margin-top:8px;">
+            <span>Target Pre-Swap Return Anchor</span>
+            <span class="meta" id="lblPreSpot">+0.0%</span>
+          </div>
+          <input type="range" min="-30" max="50" step="0.5" value="0" id="preSpotRng" oninput="preSpotPct=parseFloat(this.value);recompute();" />
+          <label style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:8px;margin-top:6px;">
+            <input type="checkbox" id="isSellBox" onchange="recompute()" /> Simulate Selling Direction (s = -1)
+          </label>
+          <label style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:8px;margin-top:4px;">
+            <input type="checkbox" id="thinModeBox" onchange="recompute()" /> Simulate Fledgling Thin Chain (All Pools $40k &ll; $1M L0)
+          </label>
+        </div>
+
+        <div id="slidersContainer"></div>
       </div>
+
       <div class="card">
-        <div class="metric-label">Active v4 Dynamic Surge LP Fee</div>
-        <div class="metric-val" style="color:var(--amber);" id="mFee">30.00%</div>
-        <div class="metric-sub"><span id="mFeePips">300,000 pips</span> (vs 0.30% regular NYSE hours)</div>
-      </div>
-      <div class="card">
-        <div class="metric-label">Escrowed Seller Excess in Vault</div>
-        <div class="metric-val" style="color:var(--green);" id="mEscrow">14,758.39 tUSDG</div>
-        <div class="metric-sub">Locked via <code>afterSwapReturnDelta</code> until <span id="mReopen">Mon 09:30 ET</span></div>
-      </div>
-      <div class="card">
-        <div class="metric-label">Bubble-Isolated Borrow Collateral</div>
-        <div class="metric-val" style="color:var(--blue);" id="mBorrow">$26.2444</div>
-        <div class="metric-sub"><code>SessionLendingOracle</code> blocks $47.52 pump-and-borrow</div>
+        <h2>Live 2&times;2 Woodbury-Kalman &amp; Softplus Path-Integral Telemetry</h2>
+        <div class="metrics">
+          <div class="metric">
+            <div class="label">Target Post-Swap Price</div>
+            <div class="val" id="outSpot">$84.29</div>
+          </div>
+          <div class="metric">
+            <div class="label">Sector-Predicted Fair Price</div>
+            <div class="val" id="outFair" style="color:var(--blue);">$84.29</div>
+          </div>
+          <div class="metric">
+            <div class="label">Standardized Residual (z_i)</div>
+            <div class="val" id="outZ">+0.00&sigma;</div>
+          </div>
+          <div class="metric">
+            <div class="label">Softplus Path-Avg LP Fee</div>
+            <div class="val" id="outPathFee" style="color:var(--green);">5.00 bps</div>
+          </div>
+          <div class="metric">
+            <div class="label">End Marginal LP Fee</div>
+            <div class="val" id="outMargFee">5.00 bps</div>
+          </div>
+          <div class="metric">
+            <div class="label">Self-Isolated Lending Price</div>
+            <div class="val" id="outLending">$80.08</div>
+          </div>
+        </div>
+        <div class="codebox" id="outProof"></div>
       </div>
     </section>
 
-    <!-- Interactive Test Bench + 16-Bracket Simulator -->
-    <section class="two-col">
-      <!-- Left: Live On-Chain RPC & Wallet Probe -->
-      <div class="card">
-        <div class="section-title">
-          <span>1. Live On-Chain RPC &amp; ERC-7751 Test Bench (No Wallet Required)</span>
-          <span class="tag">Chain 46630 Live</span>
-        </div>
-        <div class="section-desc">
-          Click below to fire real JSON-RPC <code>eth_call</code> simulations directly against our deployed Hook &amp; canonical Uniswap v4 <code>PoolManager</code> on Robinhood Testnet—or connect MetaMask/Rabby to mint free <code>tHIMS/tUSDG</code> and broadcast live swaps.
-        </div>
-
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <button class="btn primary" onclick="probeUnconfirmedBuy()">⚡ Probe Unconfirmed Weekend Buy (Trigger Live ERC-7751)</button>
-          <button class="btn blue" onclick="probeConfirmedBuy()">✓ Probe Opt-In Buy (96-Byte SwapHookData)</button>
-        </div>
-
-        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
-          <button class="btn" onclick="walletMintDemoTokens()">🪙 Wallet: Mint 1,000 tHIMS + 50k tUSDG</button>
-          <button class="btn" onclick="walletExecuteEscrowSell()">🔒 Wallet: Sell 200 tHIMS (Live 80% Escrow Tx)</button>
-        </div>
-
-        <div class="wallet-modal" id="erc7751Modal">
-          <h4>Decoded ERC-7751 WrappedError → SessionPolicyBlocked (0xbf5cf8ca)</h4>
-          <div class="kv-row"><span>Outer Wrapper</span><span>CustomRevert.WrappedError (0x90bfb865)</span></div>
-          <div class="kv-row"><span>Hook Target</span><span id="decTarget">0xd7C3...5Ac4</span></div>
-          <div class="kv-row"><span>Situation Code</span><span id="decCode" style="color:#fbbf24;">1 (OFF_HOURS_SOFT_GUARD_CONFIRM)</span></div>
-          <div class="kv-row"><span>Guardian Emergency Override?</span><span id="decEmerg" style="color:#34d399;">false (Pre-Published 96h Rule)</span></div>
-          <div class="kv-row"><span>Current Pool Price vs Safe Bound</span><span id="decPrices">$47.5206 &gt; $31.4356</span></div>
-          <div class="kv-row"><span>Scheduled NYSE Reopen</span><span id="decResume">Mon 09:30 ET</span></div>
-        </div>
-
-        <div class="console-box" id="rpcConsole">// Live RPC Console — Ready.
-// Connected directly to https://rpc.testnet.chain.robinhood.com (Chain ID 46630)
-// Click "⚡ Probe Unconfirmed Weekend Buy" above to execute a real on-chain eth_call and unwrap v4's ERC-7751 error live.</div>
+    <section class="card" style="margin-bottom:18px;">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+        <h2 style="margin:0;">Live Robinhood Chain Testnet (<code>46630</code>) V3.1 Zero-Custody Deployment</h2>
+        <button class="btn primary" onclick="queryLiveTestnet()">Query Live Robinhood Testnet RPC</button>
       </div>
-
-      <!-- Right: Interactive 16-Bracket Escrow & Monday Reopen Simulator -->
-      <div class="card">
-        <div class="section-title">
-          <span>2. 16-Bracket Contingent Escrow &amp; Monday Reopen Simulator</span>
-          <span class="tag">2,004-Closure Calibrated</span>
-        </div>
-        <div class="section-desc">
-          Test any of the 12 calibrated tokenized equities across real weekend squeeze vs. genuine macro price discovery scenarios.
-        </div>
-
-        <div class="control-group">
-          <label><span>Calibrated Equity Preset (3-Year N=167 Closures)</span><strong id="presetMeta">safeBand: ±9.00% · Escrow: 80%</strong></label>
-          <select id="assetSelect" onchange="onPresetChange()">
-            <option value="HIMS|28.84|9.00|80" selected>HIMS (High Beta) — $28.84 Close · 9.00% Band · 80% Escrow</option>
-            <option value="NVDA|128.09|7.50|80">NVDA (High Beta) — $128.09 Close · 7.50% Band · 80% Escrow</option>
-            <option value="TSLA|387.50|8.25|80">TSLA (High Beta) — $387.50 Close · 8.25% Band · 80% Escrow</option>
-            <option value="SPY|605.00|3.00|75">SPY (Index ETF) — $605.00 Close · 3.00% Band · 75% Escrow</option>
-            <option value="QQQ|525.00|3.50|75">QQQ (Index ETF) — $525.00 Close · 3.50% Band · 75% Escrow</option>
-            <option value="AAPL|248.00|5.00|75">AAPL (Mega Cap) — $248.00 Close · 5.00% Band · 75% Escrow</option>
-            <option value="COIN|310.00|7.75|80">COIN (Crypto Beta) — $310.00 Close · 7.75% Band · 80% Escrow</option>
-            <option value="MSTR|405.00|11.50|80">MSTR (Crypto Beta) — $405.00 Close · 11.50% Band · 80% Escrow</option>
-          </select>
-        </div>
-
-        <div class="control-group">
-          <label><span>Weekend Seller Execution Price</span><strong id="lblSellPx">$132.64 (+359.9%)</strong></label>
-          <input type="range" id="rngSellMult" min="100" max="500" value="460" oninput="updateSim()" />
-        </div>
-
-        <div class="control-group">
-          <label><span>Monday 09:30 ET NYSE Reopen Print (P_open)</span><strong id="lblOpenPx">$29.10 (+0.9%)</strong></label>
-          <input type="range" id="rngOpenMult" min="85" max="500" value="101" oninput="updateSim()" />
-        </div>
-
-        <div class="control-group">
-          <label><span>Shares Sold Into Weekend Spike</span><strong id="lblShares">10,000 shares</strong></label>
-          <input type="range" id="rngShares" min="100" max="25000" step="100" value="10000" oninput="updateSim()" />
-        </div>
-
-        <div class="bar-stack" title="Proceeds Distribution">
-          <div class="bar-seg" id="barFee" style="background:#f59e0b;width:30%;"></div>
-          <div class="bar-seg" id="barSeller" style="background:#38bdf8;width:33%;"></div>
-          <div class="bar-seg" id="barLp" style="background:#10b981;width:24%;"></div>
-          <div class="bar-seg" id="barBuyer" style="background:#ff007a;width:13%;"></div>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:8px;">
-          <span>🟨 Dynamic LP Fee</span>
-          <span>🟦 Seller Total Payout</span>
-          <span>🟩 LP Donate() Slash</span>
-          <span>🟪 Locked Buyer Relief</span>
-        </div>
-
-        <div class="sim-grid">
-          <div class="sim-stat">
-            <div class="k">Immediate + Reopen Seller Payout</div>
-            <div class="v" id="simSeller" style="color:var(--blue);">$437,545</div>
-          </div>
-          <div class="sim-stat">
-            <div class="k">Escrowed Excess Above Safe Ceiling</div>
-            <div class="v" id="simEscrowed">$491,299</div>
-          </div>
-          <div class="sim-stat">
-            <div class="k">Total LP Protection (Surge Fee + Donate)</div>
-            <div class="v" id="simLpTotal" style="color:var(--green);">$717,264</div>
-          </div>
-          <div class="sim-stat">
-            <div class="k">Locked-Share Buyer Regressive Relief</div>
-            <div class="v" id="simBuyer" style="color:#ff6eb4;">$171,955</div>
-          </div>
-        </div>
-      </div>
+      <p style="color:var(--muted);font-size:13px;margin-bottom:10px;">
+        Hook (<code>0x15C0</code>): <a href="https://explorer.testnet.chain.robinhood.com/address/0x74F38d293ceA8f5C41Ef0157BD2Fb974a0ff95c0" target="_blank" style="color:var(--blue);">0x74F38d293ceA8f5C41Ef0157BD2Fb974a0ff95c0</a> &bull;
+        SectorRegistry: <a href="https://explorer.testnet.chain.robinhood.com/address/0xFafF1E212Ff537cfdBA50b39C204e48000d0aBEd" target="_blank" style="color:var(--blue);">0xFafF1E21...0aBEd</a> &bull;
+        LendingOracle: <a href="https://explorer.testnet.chain.robinhood.com/address/0x01f099358fE1CBe1453e37d2c13b33ADca3A3322" target="_blank" style="color:var(--blue);">0x01f09935...A3322</a> &bull;
+        Demo Swap Tx: <a href="https://explorer.testnet.chain.robinhood.com/tx/0xa73449e46171998a7d64e2eb482c9dc6ba091a565bcbe7b3871309f2e27e9bee" target="_blank" style="color:var(--blue);">0xa73449e4...9bee</a>
+      </p>
+      <div class="codebox" id="liveRpcOut">Click "Query Live Robinhood Testnet RPC" to execute a real-time eth_call against previewSessionState(tNBIS/tUSDG) on Chain ID 46630.</div>
     </section>
 
-    <!-- Live Contracts & Transactions Table -->
     <section class="card">
-      <div class="section-title">
-        <span>3. Verified Robinhood Chain Testnet (Chain ID 46630) Contracts &amp; Live Weekend Transactions</span>
-        <span class="tag">Canonical PoolManager: 0x8366...0951</span>
-      </div>
-      <div style="overflow-x:auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>Component / On-Chain Transaction</th>
-              <th>Role in V2.1 Hook Standard</th>
-              <th>Robinhood Testnet Explorer</th>
-              <th>Block</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>SessionAwarePricingHook.sol</strong></td>
-              <td>CREATE2 Hook (<code>0x1AC4</code>): elastic surge fee, ERC-7751 soft guard &amp; <code>afterSwapReturnDelta</code> escrow</td>
-              <td class="mono"><a href="https://explorer.testnet.chain.robinhood.com/address/0xd7C3acB24fAf5da6113A108e12820E166B055Ac4" target="_blank">0xd7C3acB24fAf5da6113A108e12820E166B055Ac4 ↗</a></td>
-              <td class="mono">164641287</td>
-            </tr>
-            <tr>
-              <td><strong>EscrowSettlementVault.sol</strong></td>
-              <td>16-bracket dual-bound zero-insolvency vault, anti-JIT <code>poolManager.donate()</code> &amp; locked-buyer relief</td>
-              <td class="mono"><a href="https://explorer.testnet.chain.robinhood.com/address/0x4dAE6E797c1CF663618c46052623863baFd23994" target="_blank">0x4dAE6E797c1CF663618c46052623863baFd23994 ↗</a></td>
-              <td class="mono">164641189</td>
-            </tr>
-            <tr>
-              <td><strong>SessionOracleAdapter.sol</strong></td>
-              <td>2026–2027 NYSE DST/holiday bitmaps, <code>09:30 ET</code> print latching &amp; one-way high-TVL witness</td>
-              <td class="mono"><a href="https://explorer.testnet.chain.robinhood.com/address/0x6EdC5621593ba24A873ec288900C1EaeB203F972" target="_blank">0x6EdC5621593ba24A873ec288900C1EaeB203F972 ↗</a></td>
-              <td class="mono">164641170</td>
-            </tr>
-            <tr>
-              <td><strong>TimelockedPolicyRegistry.sol</strong></td>
-              <td><code>≥ 96h</code> timelock (&gt; 65.5h/89.5h NYSE closures) + Regular-Open gate + one-way guardian ratchet</td>
-              <td class="mono"><a href="https://explorer.testnet.chain.robinhood.com/address/0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D" target="_blank">0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D ↗</a></td>
-              <td class="mono">164641084</td>
-            </tr>
-            <tr>
-              <td><strong>SessionLendingOracle.sol</strong></td>
-              <td>Bubble-isolated RWA borrow valuation &amp; <code>≤ 3%</code> / <code>95%</code> LTV off-hours liquidation guard</td>
-              <td class="mono"><a href="https://explorer.testnet.chain.robinhood.com/address/0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e" target="_blank">0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e ↗</a></td>
-              <td class="mono">164641214</td>
-            </tr>
-            <tr>
-              <td><strong>Live Sunday Weekend Seller Escrow Tx</strong></td>
-              <td>Sold <code>4,000 tHIMS</code> into weekend rally → physically locked <strong><code>14,758.39 tUSDG</code></strong> inside Vault</td>
-              <td class="mono"><a href="https://explorer.testnet.chain.robinhood.com/tx/0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd" target="_blank">0xe87325a5781b6c1d987f0222...85ef8c8cd ↗</a></td>
-              <td class="mono">164644547</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <h2>ERC-7751 <code>WrappedError</code> &rarr; <code>SessionPolicyBlocked</code> Wallet Decoder</h2>
+      <p style="color:var(--muted);font-size:13px;margin-bottom:10px;">
+        Opt-in smart wallets passing 64-byte <code>SwapHookData(true, maxAcceptableFeePips)</code> receive structured ERC-7751 revert metadata (`0x90bfb865` wrapping `0xbf5cf8ca`). Paste any revert hex below:
+      </p>
+      <textarea class="hex-in" id="ercHexInput" oninput="decodeHexBox()"></textarea>
+      <div class="codebox" id="ercDecodedOut"></div>
     </section>
   </main>
 
   <script>
-    const RPC_URL = "https://rpc.testnet.chain.robinhood.com";
-    const CHAIN_ID_HEX = "0xb626"; // 46630
-    const ADDR = {
-      poolManager: "0x8366a39CC670B4001A1121B8F6A443A643e40951",
-      hook:        "0xd7C3acB24fAf5da6113A108e12820E166B055Ac4",
-      vault:       "0x4dAE6E797c1CF663618c46052623863baFd23994",
-      oracle:      "0x6EdC5621593ba24A873ec288900C1EaeB203F972",
-      registry:    "0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D",
-      lending:     "0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e",
-      swapRouter:  "0x2140e89f37ae3d81cb7f488a5ecda0a3394094a8",
-      tUSDG:       "0x20347568E1B505Eb12587EF6a13f88dEaA3EE5b4", // currency0 (< tHIMS)
-      tHIMS:       "0x4EA04c1054CdE486e654C6E89E6078290D6fbdB2", // currency1
-      demoFunded:  "0x4219fbAa41c1D00Dbbfb5444ffA006F425A0fC8f"
-    };
-    const POOL_ID = "0x54cae6ca57d9147497331f683f0b0950413f1009d396b9857de318512a993cb9";
-    const SESSION_NAMES = [
-      "REGULAR_OPEN (NYSE Live)",
-      "EXTENDED_HOURS (Pre/Post)",
-      "CLOSED (NYSE Weekend/Holiday)",
-      "REOPEN_AWAITING_FEED",
-      "REOPEN_DECAY",
-      "ORACLE_STALE",
-      "CORPORATE_PAUSED"
+    // Exact V3.1 calibrated WAD constants from calibration/recommended_policies.json (SECTOR_AI_COMPUTE_V3)
+    const MEMBERS = [
+      { sym: "NBIS", close: 84.29,  u: 0.032865299562020064, depth: 450000,  b1: 0.040783015826754008, b2:  0.024591944993328764, totV: 0.003064490310552958, idV: 0.000796472172072782, sig: 0.039878296359559344 },
+      { sym: "CRWV", close: 40.75,  u: 0.030845206280225340, depth: 400000,  b1: 0.034861467558949692, b2:  0.020199660234076864, totV: 0.002245736829477090, idV: 0.000622388635541242, sig: 0.034504499756101216 },
+      { sym: "APLD", close: 10.66,  u: 0.004133414892219351, depth: 150000,  b1: 0.030547224909201240, b2:  0.018962539357028632, totV: 0.001752141074839163, idV: 0.000459430226318978, sig: 0.030197334705252432 },
+      { sym: "SMCI", close: 21.58,  u: 0.011208049425787822, depth: 300000,  b1: 0.022482029253041572, b2:  0.010605156279966114, totV: 0.001328184071183229, idV: 0.000710273092126107, sig: 0.030439151348158508 },
+      { sym: "NVDA", close: 127.53, u: 0.496082696627611648, depth: 8000000, b1: 0.039999720504956888, b2: -0.005355868682103126, totV: 0.001867876016186535, idV: 0.000373575203237307, sig: 0.029942953891851364 },
+      { sym: "AMD",  close: 420.28, u: 0.183938620243928864, depth: 4000000, b1: 0.022464200741500688, b2:  0.010856678033755562, totV: 0.000936938298441543, idV: 0.000314430525558472, sig: 0.023071806302661848 },
+      { sym: "AVGO", close: 350.80, u: 0.102025527953366576, depth: 3000000, b1: 0.013057322426150178, b2:  0.007156576948492725, totV: 0.000396194893202289, idV: 0.000174484630642148, sig: 0.015877128913572412 },
+      { sym: "MSFT", close: 439.91, u: 0.138901185014840272, depth: 5000000, b1: 0.004629147829329673, b2: -0.006545931871423187, totV: 0.000153751098863983, idV: 0.000089472865172881, sig: 0.010581599452103954 }
     ];
-    const SITUATION_NAMES = {
+
+    const pctMoves = [0, 0, 0, 0, 0, 0, 0, 0];
+    let preSpotPct = 0;
+
+    function renderSliders() {
+      const box = document.getElementById("slidersContainer");
+      box.innerHTML = MEMBERS.map((m, idx) => `
+        <div class="slider-row">
+          <div class="slider-head">
+            <span><strong>${m.sym}</strong> (US 30d ADV ${(m.u * 100).toFixed(2)}%)</span>
+            <span class="meta" id="lbl_${idx}">+0.0%</span>
+          </div>
+          <input type="range" min="-30" max="50" step="0.5" value="${pctMoves[idx]}"
+                 id="rng_${idx}" oninput="pctMoves[${idx}]=parseFloat(this.value);recompute();" />
+        </div>
+      `).join("");
+    }
+
+    function softplus(w) {
+      return Math.max(0, w) + Math.log1p(Math.exp(-Math.abs(w)));
+    }
+
+    function predict2x2(rVec, targetIdx, thinMode, excludeSelf) {
+      const L0 = 1000000, kappa = 0.12;
+      let m11 = 1, m12 = 0, m22 = 1, rhs1 = 0, rhs2 = 0;
+      for (let j = 0; j < MEMBERS.length; j++) {
+        if (excludeSelf && j === targetIdx) continue;
+        const mj = MEMBERS[j];
+        const depth = thinMode ? 40000 : mj.depth;
+        const wt = mj.u * (depth / (depth + L0));
+        const denom = wt * mj.idV + kappa * mj.totV;
+        m11 += (wt * mj.b1 * mj.b1) / denom;
+        m12 += (wt * mj.b1 * mj.b2) / denom;
+        m22 += (wt * mj.b2 * mj.b2) / denom;
+        rhs1 += (wt * mj.b1 * rVec[j]) / denom;
+        rhs2 += (wt * mj.b2 * rVec[j]) / denom;
+      }
+      const det = Math.max(1, m11 * m22 - m12 * m12);
+      const f1 = (m22 * rhs1 - m12 * rhs2) / det;
+      const f2 = (-m12 * rhs1 + m11 * rhs2) / det;
+      return MEMBERS[targetIdx].b1 * f1 + MEMBERS[targetIdx].b2 * f2;
+    }
+
+    // Exact 0-pip mirror of ContinuousCurveMath.computeContinuousPathFeePips
+    function evalCurve(uPre, uPost, peerHat) {
+      const fMin = 100, fBase = 500, fMax = 500000, k = 1.35, gamma = 3500, dScale = 0.20;
+      const w0 = Math.log((fMax - fBase) / (fBase - fMin));
+      const wPre = k * Math.max(-1000, Math.min(1000, uPre)) - w0;
+      const wPost = k * Math.max(-1000, Math.min(1000, uPost)) - w0;
+      const dw = Math.abs(wPost - wPre);
+      const avgSig = dw < 1e-4 ? 1 / (1 + Math.exp(-0.5 * (wPre + wPost))) : Math.min(1, Math.abs(softplus(wPost) - softplus(wPre)) / dw);
+      const endSig = 1 / (1 + Math.exp(-wPost));
+      const drift = peerHat !== 0 ? Math.floor(gamma * Math.pow(Math.tanh(Math.max(-20, Math.min(20, peerHat)) / dScale), 2)) : 0;
+      const span = fMax - fMin;
+      return {
+        avgPips: Math.min(999900, fMin + Math.floor(span * avgSig + 0.5) + drift),
+        margPips: Math.min(999900, fMin + Math.floor(span * endSig + 0.5) + drift)
+      };
+    }
+
+    function recompute() {
+      MEMBERS.forEach((_, i) => {
+        const v = pctMoves[i];
+        document.getElementById(`lbl_${i}`).textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+        document.getElementById(`rng_${i}`).value = v;
+      });
+      document.getElementById("lblPreSpot").textContent = `${preSpotPct >= 0 ? "+" : ""}${preSpotPct.toFixed(1)}%`;
+      document.getElementById("preSpotRng").value = preSpotPct;
+
+      const tIdx = parseInt(document.getElementById("targetSelect").value, 10);
+      const isSell = document.getElementById("isSellBox").checked;
+      const thinMode = document.getElementById("thinModeBox").checked;
+      document.getElementById("dirLabel").textContent = isSell ? "Trade: SELL (-1)" : "Trade: BUY (+1)";
+
+      const rPostVec = pctMoves.map(p => Math.log(1 + p / 100));
+      const rPreVec = rPostVec.slice();
+      rPreVec[tIdx] = Math.log(1 + preSpotPct / 100);
+
+      const peerHat = predict2x2(rPostVec, tIdx, thinMode, true);
+      const hatPre = predict2x2(rPreVec, tIdx, thinMode, false);
+      const hatPost = predict2x2(rPostVec, tIdx, thinMode, false);
+
+      const sig = MEMBERS[tIdx].sig;
+      const zPre = (rPreVec[tIdx] - hatPre) / sig;
+      const zPost = (rPostVec[tIdx] - hatPost) / sig;
+      const s = isSell ? -1 : 1;
+      let uPre = s * zPre;
+      let uPost = s * zPost;
+
+      // Exact mirror of SessionAwarePricingHook._evaluateContinuousFee HIGH-04 catch-up clamp
+      const isConvergingToClose = (s * rPreVec[tIdx] < 0) && (rPostVec[tIdx] === rPreVec[tIdx] || Math.abs(rPostVec[tIdx]) < Math.abs(rPreVec[tIdx]));
+      if (!isConvergingToClose) {
+        if (uPre < 0) uPre = 0;
+        if (uPost < 0) uPost = 0;
+      }
+      const res = evalCurve(uPre, uPost, peerHat);
+
+      // Log-price Softplus antiderivative additivity check (1 path vs 20 log-price segments)
+      const N = 20, du = (uPost - uPre) / N;
+      let splitSum = 0;
+      for (let m = 0; m < N; m++) splitSum += evalCurve(uPre + m * du, uPre + (m + 1) * du, peerHat).avgPips;
+      const splitMean = splitSum / N;
+
+      const closePx = MEMBERS[tIdx].close;
+      const spotPx = closePx * Math.exp(rPostVec[tIdx]);
+      const fairPx = closePx * Math.exp(hatPost);
+      const peerOnlyPx = closePx * Math.exp(0.30 * Math.tanh(peerHat / 0.30));
+      const lendPx = Math.min(closePx, peerOnlyPx) * 0.95;
+
+      document.getElementById("outSpot").textContent = `$${spotPx.toFixed(2)}`;
+      document.getElementById("outFair").textContent = `$${fairPx.toFixed(2)} (${(Math.expm1(hatPost) * 100) >= 0 ? "+" : ""}${(Math.expm1(hatPost) * 100).toFixed(2)}%)`;
+      document.getElementById("outZ").textContent = `${zPost >= 0 ? "+" : ""}${zPost.toFixed(2)}\u03c3`;
+      document.getElementById("outPathFee").textContent = `${(res.avgPips / 100).toFixed(2)} bps (${(res.avgPips / 10000).toFixed(2)}%)`;
+      document.getElementById("outMargFee").textContent = `${(res.margPips / 100).toFixed(2)} bps (${(res.margPips / 10000).toFixed(2)}%)`;
+      document.getElementById("outLending").textContent = `$${lendPx.toFixed(2)}`;
+
+      document.getElementById("outProof").textContent =
+        `[Audited Zero-Custody V3.1 Telemetry]\n` +
+        `\u2022 Escrowed Seller Funds: $0.00 (100% Atomic Finality, afterSwapReturnDelta = false, flags = 0x15C0)\n` +
+        `\u2022 Log-Price Antiderivative Additivity (1 Path vs 20 Segments): ${(res.avgPips / 100).toFixed(3)} bps vs ${(splitMean / 100).toFixed(3)} bps\n` +
+        `\u2022 Self-Pump Lending Impact: $0.00 (SessionLendingOracle excludeSelf peerOnlyHat = ${(Math.expm1(peerHat) * 100).toFixed(2)}%)`;
+    }
+
+    function applyPreset(kind) {
+      pctMoves.fill(0);
+      preSpotPct = 0;
+      document.getElementById("isSellBox").checked = false;
+      document.getElementById("thinModeBox").checked = false;
+      document.getElementById("targetSelect").value = "0";
+      if (kind === "nbis_solo") {
+        pctMoves[0] = 25;
+      } else if (kind === "nvda_lead") {
+        document.getElementById("targetSelect").value = "4";
+        pctMoves[4] = 25;
+      } else if (kind === "nov20_rally") {
+        pctMoves[0] = 35; pctMoves[1] = 29; pctMoves[3] = 18; pctMoves[4] = 33; pctMoves[5] = 12.4; pctMoves[6] = 5.4; pctMoves[7] = 4.5;
+      } else if (kind === "arb_revert") {
+        preSpotPct = 25;
+        pctMoves[0] = 10;
+        document.getElementById("isSellBox").checked = true;
+      } else if (kind === "thin_spoof") {
+        document.getElementById("thinModeBox").checked = true;
+        pctMoves[4] = 25; pctMoves[0] = 25;
+      }
+      recompute();
+    }
+
+    // Embedded zero-dependency ERC-7751 WrappedError -> SessionPolicyBlocked decoder
+    const SITUATION_MAP = {
       0: "NONE",
-      1: "OFF_HOURS_SOFT_GUARD_CONFIRM",
+      1: "OFF_HOURS_MAX_FEE_EXCEEDED",
       2: "REOPEN_AWAITING_FIRST_PRINT",
       3: "ORACLE_FEED_STALE",
       4: "CORPORATE_ACTION_HALT",
-      5: "EXACT_OUTPUT_IN_ESCROW_ZONE",
-      6: "LENDING_EQUITY_LEG_FROZEN",
-      7: "OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED",
-      8: "CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED",
-      9: "SAME_BLOCK_JIT_LIQUIDITY_BLOCKED"
+      5: "LENDING_EQUITY_LEG_FROZEN"
     };
 
-    let connectedAccount = null;
-
-    function pad32(hexNoPrefix) {
-      return hexNoPrefix.replace(/^0x/, "").toLowerCase().padStart(64, "0");
-    }
-    function addrWord(addr) { return pad32(addr); }
-    function uintWord(valBig) {
-      let b = BigInt(valBig);
-      if (b < 0n) b = (1n << 256n) + b;
-      return b.toString(16).padStart(64, "0");
-    }
-    function encodePoolKeyWords() {
-      return (
-        addrWord(ADDR.tUSDG) +
-        addrWord(ADDR.tHIMS) +
-        uintWord(8388608n) + // DYNAMIC_FEE_FLAG = 0x800000
-        uintWord(60n) +
-        addrWord(ADDR.hook)
-      );
-    }
-    function fmtWadUsd(wadBig, digits = 2) {
-      const num = Number(wadBig) / 1e18;
-      return "$" + num.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-    }
-    function fmtToken(wadBig, digits = 2) {
-      const num = Number(wadBig) / 1e18;
-      return num.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-    }
-    function fmtEtTime(unixSec) {
-      if (!unixSec) return "Pending announcement";
-      const d = new Date(Number(unixSec) * 1000);
-      return d.toLocaleString("en-US", {
-        timeZone: "America/New_York",
-        weekday: "short", month: "short", day: "numeric",
-        hour: "2-digit", minute: "2-digit", hour12: false
-      }) + " ET";
-    }
-    function logRpc(msg) {
-      const box = document.getElementById("rpcConsole");
-      const ts = new Date().toLocaleTimeString();
-      box.textContent = `[${ts}] ${msg}\n` + box.textContent;
+    function formatBrowserPremium(curWad, bndWad) {
+      if (bndWad <= 0n) return "0.00%";
+      const diff = curWad - bndWad;
+      const bps = (diff * 10000n) / bndWad;
+      if (diff > 0n && bps === 0n) return "<+0.01%";
+      if (diff < 0n && bps === 0n) return "<-0.01%";
+      const sign = diff > 0n ? "+" : diff < 0n ? "-" : "";
+      const absBps = bps < 0n ? -bps : bps;
+      return `${sign}${(absBps / 100n).toString()}.${(absBps % 100n).toString().padStart(2, "0")}%`;
     }
 
-    async function rpcCall(method, params) {
-      const res = await fetch(RPC_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
-      });
-      return res.json();
+    function decodeHexBox() {
+      const raw = document.getElementById("ercHexInput").value.trim().replace(/^0x/i, "").toLowerCase();
+      const out = document.getElementById("ercDecodedOut");
+      if (raw.length < 8 || raw.length % 2 !== 0 || !/^[0-9a-f]+$/.test(raw)) {
+        out.textContent = "Invalid or empty revert hex.";
+        return;
+      }
+      let clean = raw, wrapped = false, hookAddr = "direct";
+      for (let depth = 0; depth < 4; depth++) {
+        if (clean.slice(0, 8) !== "90bfb865") break;
+        const args = clean.slice(8);
+        if (args.length < 64 * 5) { out.textContent = "Truncated ERC-7751 WrappedError header."; return; }
+        const addrWord = args.slice(0, 64);
+        if (!/^0{24}[0-9a-f]{40}$/.test(addrWord)) { out.textContent = "Invalid target address word in WrappedError."; return; }
+        const offBig = BigInt("0x" + args.slice(128, 192));
+        if (offBig < 128n || offBig > BigInt(args.length / 2 - 32)) { out.textContent = "Invalid dynamic offset in WrappedError."; return; }
+        const off = Number(offBig);
+        const lenBig = BigInt("0x" + args.slice(off * 2, off * 2 + 64));
+        if (lenBig < 4n || (offBig + 32n + lenBig) * 2n > BigInt(args.length)) { out.textContent = "Truncated inner reason bytes in WrappedError."; return; }
+        const start = (off + 32) * 2;
+        clean = args.slice(start, start + Number(lenBig) * 2);
+        hookAddr = "0x" + addrWord.slice(24);
+        wrapped = true;
+      }
+      if (clean.slice(0, 8) !== "bf5cf8ca" || clean.length < 8 + 64 * 5) {
+        out.textContent = "Unrecognized selector (expected ERC-7751 0x90bfb865 or SessionPolicyBlocked 0xbf5cf8ca).";
+        return;
+      }
+      const b = clean.slice(8);
+      const mask128 = (1n << 128n) - 1n;
+      const sit = Number(BigInt("0x" + b.slice(0, 64)) & 0xffn);
+      const emg = (BigInt("0x" + b.slice(64, 128)) & 1n) === 1n;
+      const curWad = BigInt("0x" + b.slice(128, 192)) & mask128;
+      const bndWad = BigInt("0x" + b.slice(192, 256)) & mask128;
+      const ts = Number(BigInt("0x" + b.slice(256, 320)) & 0xffffffffffn);
+      const curUsd = (Number(curWad) / 1e18).toFixed(2);
+      const bndUsd = (Number(bndWad) / 1e18).toFixed(2);
+      const premFormatted = formatBrowserPremium(curWad, bndWad);
+      const etStr = (ts > 0 && ts <= 32503680000) ? new Date(ts * 1000).toLocaleString("en-US", { timeZone: "America/New_York", hour12: false }) + " ET" : "Pending announcement";
+      out.textContent =
+        `ERC-7751 Wrapped : ${wrapped} (Hook: ${hookAddr})\n` +
+        `Situation        : ${SITUATION_MAP[sit] || sit} (Emergency: ${emg})\n` +
+        `Post-Swap vs Fair: $${curUsd} vs $${bndUsd} (${premFormatted})\n` +
+        `Next Window      : ${etStr}`;
     }
 
-    async function refreshOnChainState() {
+    const SAMPLE_ERC7751 =
+      "0x90bfb865" +
+      "00000000000000000000000000000000000000000000000000000000000015c0" +
+      "575e24b400000000000000000000000000000000000000000000000000000000" +
+      "0000000000000000000000000000000000000000000000000000000000000080" +
+      "0000000000000000000000000000000000000000000000000000000000000160" +
+      "00000000000000000000000000000000000000000000000000000000000000a4" +
+      "bf5cf8ca" +
+      "0000000000000000000000000000000000000000000000000000000000000001" +
+      "0000000000000000000000000000000000000000000000000000000000000000" +
+      "000000000000000000000000000000000000000000000005b62fb986d6700000" +
+      "0000000000000000000000000000000000000000000000049ca835a9a76c0000" +
+      "000000000000000000000000000000000000000000000000000000006acae968" +
+      "00000000000000000000000000000000000000000000000000000000" +
+      "0000000000000000000000000000000000000000000000000000000000000004" +
+      "e65af6a000000000000000000000000000000000000000000000000000000000";
+
+    async function queryLiveTestnet() {
+      const box = document.getElementById("liveRpcOut");
+      box.textContent = "Querying https://rpc.testnet.chain.robinhood.com (previewSessionState on 0x74F38d293ceA8f5C41Ef0157BD2Fb974a0ff95c0)...";
       try {
-        const [blkRes, prevRes, vaultBalRes, lendRes] = await Promise.all([
-          rpcCall("eth_blockNumber", []),
-          rpcCall("eth_call", [{ to: ADDR.hook, data: "0x72850fef" + encodePoolKeyWords() }, "latest"]),
-          rpcCall("eth_call", [{ to: ADDR.tUSDG, data: "0x70a08231" + addrWord(ADDR.vault) }, "latest"]),
-          rpcCall("eth_call", [{ to: ADDR.lending, data: "0xaa43859f" + pad32(POOL_ID) + uintWord(1n) + uintWord(1n) }, "latest"])
-        ]);
-
-        if (blkRes.result) {
-          document.getElementById("liveBlock").textContent = parseInt(blkRes.result, 16).toLocaleString();
-        }
-        if (prevRes.result && prevRes.result.length >= 2 + 64 * 12) {
-          const hex = prevRes.result.slice(2);
-          const w = (i) => BigInt("0x" + hex.slice(i * 64, (i + 1) * 64));
-          const stateIdx = Number(w(0));
-          const closeWad = w(1);
-          const nextReopen = Number(w(5));
-          const spotWad = w(8);
-          const ceilingWad = w(9);
-          const feePips = Number(w(10));
-
-          const badge = document.getElementById("sessionBadge");
-          badge.textContent = SESSION_NAMES[stateIdx] || `State ${stateIdx}`;
-          badge.className = stateIdx === 0 ? "pill live" : "pill closed";
-
-          document.getElementById("mSpot").textContent = fmtWadUsd(spotWad, 2);
-          document.getElementById("mClose").textContent = fmtWadUsd(closeWad, 2);
-          document.getElementById("mCeiling").textContent = fmtWadUsd(ceilingWad, 4);
-          document.getElementById("mFee").textContent = (feePips / 10000).toFixed(2) + "%";
-          document.getElementById("mFeePips").textContent = feePips.toLocaleString() + " pips";
-          document.getElementById("mReopen").textContent = fmtEtTime(nextReopen);
-        }
-        if (vaultBalRes.result) {
-          const bal = BigInt(vaultBalRes.result);
-          document.getElementById("mEscrow").textContent = fmtToken(bal, 2) + " tUSDG";
-        }
-        if (lendRes.result && lendRes.result.length >= 66) {
-          const borrowPx = BigInt("0x" + lendRes.result.slice(2, 66));
-          document.getElementById("mBorrow").textContent = fmtWadUsd(borrowPx, 4);
-        }
-        logRpc("Live state synced from Robinhood Chain Testnet (46630) via eth_call.");
+        const calldata = "0x72850fef" +
+          "00000000000000000000000039223cb565bbbc6675169fd0a0469c8e7ab9c416" +
+          "000000000000000000000000f19fb6fa4ea601564a8418cb56f25a90d2c3564f" +
+          "0000000000000000000000000000000000000000000000000000000000800000" +
+          "000000000000000000000000000000000000000000000000000000000000003c" +
+          "00000000000000000000000074f38d293cea8f5c41ef0157bd2fb974a0ff95c0";
+        const resp = await fetch("https://rpc.testnet.chain.robinhood.com", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_call",
+            params: [{ to: "0x74F38d293ceA8f5C41Ef0157BD2Fb974a0ff95c0", data: calldata }, "latest"]
+          })
+        });
+        const j = await resp.json();
+        if (!j.result || j.result.length < 2 + 64 * 14) throw new Error(JSON.stringify(j.error || j));
+        const h = j.result.slice(2);
+        const word = (i) => BigInt("0x" + h.slice(i * 64, (i + 1) * 64));
+        const signedWord = (i) => {
+          const u = word(i);
+          return u >= (1n << 255n) ? u - (1n << 256n) : u;
+        };
+        const closeUsd = (Number(word(1)) / 1e18).toFixed(2);
+        const spotUsd = (Number(word(9)) / 1e18).toFixed(2);
+        const fairUsd = (Number(word(10)) / 1e18).toFixed(2);
+        const zSigma = (Number(signedWord(11)) / 1e18).toFixed(2);
+        const buyBps = (Number(word(12)) / 100).toFixed(2);
+        const sellBps = (Number(word(13)) / 100).toFixed(2);
+        box.textContent =
+          `[Live Chain 46630 eth_call Response — Zero Custody ($0.00 Escrowed)]\n` +
+          `\u2022 Regular Close Anchor : $${closeUsd} | Post-Pump tNBIS Spot: $${spotUsd}\n` +
+          `\u2022 Peer-Predicted Fair  : $${fairUsd}  | Standardized Residual: +${zSigma}\u03c3\n` +
+          `\u2022 Marginal Buy LP Fee  : ${buyBps} bps (${(Number(word(12)) / 10000).toFixed(3)}%) | Mean-Reversion Sell Fee: ${sellBps} bps`;
       } catch (err) {
-        logRpc("RPC read warning: " + err.message);
+        box.textContent = `RPC Query Error: ${err && err.message ? err.message : String(err)}`;
       }
     }
 
-    // Build PoolSwapTest.swap(key, params, testSettings, hookData) calldata (0x2229d0b4)
-    // tUSDG is currency0, tHIMS is currency1 -> buying tHIMS with exactIn tUSDG is zeroForOne = true, amountSpecified < 0
-    function buildSwapCalldata(zeroForOne, amountSpecifiedBig, sqrtLimitBig, hookDataHex) {
-      const hdClean = hookDataHex.replace(/^0x/, "");
-      const hdBytesLen = hdClean.length / 2;
-      const hdPadded = hdClean.padEnd(Math.ceil(hdClean.length / 64) * 64, "0");
-      // Static head: PoolKey (5 words) + SwapParams (3 words) + TestSettings (2 words) + offset to bytes (1 word = 11*32 = 352)
-      return (
-        "0x2229d0b4" +
-        encodePoolKeyWords() +
-        uintWord(zeroForOne ? 1n : 0n) +
-        uintWord(amountSpecifiedBig) +
-        uintWord(sqrtLimitBig) +
-        uintWord(0n) +
-        uintWord(0n) +
-        uintWord(352n) +
-        uintWord(BigInt(hdBytesLen)) +
-        hdPadded
-      );
-    }
-
-    function unwrapErc7751(revertHex) {
-      const clean = revertHex.replace(/^0x/, "");
-      if (!clean.startsWith("90bfb865")) return null;
-      // WrappedError(address target, bytes4 selector, bytes reason, bytes details)
-      const target = "0x" + clean.slice(8 + 24, 8 + 64);
-      const reasonOffset = Number(BigInt("0x" + clean.slice(8 + 128, 8 + 192))) * 2;
-      const reasonLen = Number(BigInt("0x" + clean.slice(8 + reasonOffset, 8 + reasonOffset + 64))) * 2;
-      const innerHex = clean.slice(8 + reasonOffset + 64, 8 + reasonOffset + 64 + reasonLen);
-      if (!innerHex.startsWith("bf5cf8ca")) return { target, innerHex };
-      const b = innerHex.slice(8);
-      const situationCode = Number(BigInt("0x" + b.slice(0, 64)));
-      const isEmergency = BigInt("0x" + b.slice(64, 128)) !== 0n;
-      const currentPxWad = BigInt("0x" + b.slice(128, 192));
-      const boundPxWad = BigInt("0x" + b.slice(192, 256));
-      const resumeTs = Number(BigInt("0x" + b.slice(256, 320)));
-      return { target, situationCode, isEmergency, currentPxWad, boundPxWad, resumeTs, rawInner: "0x" + innerHex };
-    }
-
-    async function probeUnconfirmedBuy() {
-      logRpc("Sending live eth_call: Buy tHIMS with 5,000 tUSDG during weekend close (empty hookData = 0x)...");
-      const calldata = buildSwapCalldata(true, -(5000n * 10n ** 18n), 4295128740n, "0x");
-      const res = await rpcCall("eth_call", [{ from: ADDR.demoFunded, to: ADDR.swapRouter, data: calldata }, "latest"]);
-      const errData = res?.error?.data || res?.result;
-      if (res.error && typeof errData === "string" && errData.startsWith("0x")) {
-        const dec = unwrapErc7751(errData);
-        if (dec && dec.situationCode !== undefined) {
-          document.getElementById("erc7751Modal").classList.add("show");
-          document.getElementById("decTarget").textContent = dec.target;
-          document.getElementById("decCode").textContent = `${dec.situationCode} (${SITUATION_NAMES[dec.situationCode] || "UNKNOWN"})`;
-          document.getElementById("decEmerg").textContent = dec.isEmergency
-            ? "true (Guardian Emergency Ratchet)"
-            : "false (Pre-Published 96h Timelocked Policy)";
-          document.getElementById("decPrices").textContent = `${fmtWadUsd(dec.currentPxWad, 4)} > ${fmtWadUsd(dec.boundPxWad, 4)}`;
-          document.getElementById("decResume").textContent = fmtEtTime(dec.resumeTs);
-          logRpc(
-            `Caught live ERC-7751 WrappedError from Robinhood Testnet PoolManager!\n` +
-            `  Raw Revert Hex: ${errData.slice(0, 74)}...\n` +
-            `  Unwrapped Inner: SessionPolicyBlocked(code=${dec.situationCode}, emergency=${dec.isEmergency}, spot=${fmtWadUsd(dec.currentPxWad, 2)}, ceiling=${fmtWadUsd(dec.boundPxWad, 2)}, reopen="${fmtEtTime(dec.resumeTs)}")`
-          );
-          return;
-        }
-      }
-      logRpc("RPC Response: " + JSON.stringify(res));
-    }
-
-    async function probeConfirmedBuy() {
-      // 96-byte SwapHookData(beneficiary, confirmOffHoursPremium = true, lockForBuyerProtection = true)
-      const hookData96 = "0x" + addrWord(ADDR.demoFunded) + uintWord(1n) + uintWord(1n);
-      logRpc("Sending live eth_call: Opt-in Buy 5,000 tUSDG with 96-byte SwapHookData(confirmOffHoursPremium=true, lockForBuyerProtection=true)...");
-      const calldata = buildSwapCalldata(true, -(5000n * 10n ** 18n), 4295128740n, hookData96);
-      const res = await rpcCall("eth_call", [{ from: ADDR.demoFunded, to: ADDR.swapRouter, data: calldata }, "latest"]);
-      if (res.result && res.result !== "0x") {
-        logRpc(
-          `SUCCESS (24/7 Continuous Discovery Preserved — Zero Market Blackout!)\n` +
-          `  96-byte SwapHookData accepted by SessionAwarePricingHook.\n` +
-          `  Returned BalanceDelta word: ${res.result}\n` +
-          `  Purchased tHIMS shares locked in EscrowSettlementVault for Monday reopen downside relief.`
-        );
-      } else {
-        logRpc("RPC Response: " + JSON.stringify(res));
-      }
-    }
-
-    async function connectWallet() {
-      if (!window.ethereum) {
-        alert("No injected Web3 wallet detected (e.g., MetaMask or Rabby). Note: The Live RPC & ERC-7751 Test Bench buttons work immediately without a wallet!");
-        return null;
-      }
-      try {
-        const accts = await window.ethereum.request({ method: "eth_requestAccounts" });
-        try {
-          await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: CHAIN_ID_HEX }] });
-        } catch (swErr) {
-          if (swErr.code === 4902) {
-            await window.ethereum.request({
-              method: "wallet_addEthereumChain",
-              params: [{
-                chainId: CHAIN_ID_HEX,
-                chainName: "Robinhood Chain Testnet",
-                nativeCurrency: { name: "Testnet ETH", symbol: "ETH", decimals: 18 },
-                rpcUrls: [RPC_URL],
-                blockExplorerUrls: ["https://explorer.testnet.chain.robinhood.com"]
-              }]
-            });
-          }
-        }
-        connectedAccount = accts[0];
-        document.getElementById("connectBtn").textContent = connectedAccount.slice(0, 6) + "..." + connectedAccount.slice(-4);
-        logRpc("Wallet connected on Robinhood Testnet (46630): " + connectedAccount);
-        return connectedAccount;
-      } catch (e) {
-        logRpc("Wallet connect cancelled: " + e.message);
-        return null;
-      }
-    }
-
-    async function walletMintDemoTokens() {
-      const acct = connectedAccount || await connectWallet();
-      if (!acct) return;
-      try {
-        const mintHims = "0x40c10f19" + addrWord(acct) + uintWord(1000n * 10n ** 18n);
-        const tx1 = await window.ethereum.request({ method: "eth_sendTransaction", params: [{ from: acct, to: ADDR.tHIMS, data: mintHims }] });
-        logRpc("Minted 1,000 tHIMS! Tx: " + tx1);
-        const maxApprove = "0x095ea7b3" + addrWord(ADDR.swapRouter) + "f".repeat(64);
-        const tx2 = await window.ethereum.request({ method: "eth_sendTransaction", params: [{ from: acct, to: ADDR.tHIMS, data: maxApprove }] });
-        logRpc("Approved PoolSwapTest for tHIMS! Tx: " + tx2);
-      } catch (e) {
-        logRpc("Wallet tx error: " + e.message);
-      }
-    }
-
-    async function walletExecuteEscrowSell() {
-      const acct = connectedAccount || await connectWallet();
-      if (!acct) return;
-      try {
-        const hookData96 = "0x" + addrWord(acct) + uintWord(1n) + uintWord(0n);
-        // Selling tHIMS (currency1) -> zeroForOne = false, exactIn = -200e18, MAX_SQRT_PRICE - 1
-        const maxSqrtMinus1 = 1461446703485210103287273052203988822378723970341n;
-        const data = buildSwapCalldata(false, -(200n * 10n ** 18n), maxSqrtMinus1, hookData96);
-        const tx = await window.ethereum.request({ method: "eth_sendTransaction", params: [{ from: acct, to: ADDR.swapRouter, data }] });
-        logRpc("Live 200 tHIMS Weekend Sell + 80% Excess Escrow Broadcasted!\n  Explorer: https://explorer.testnet.chain.robinhood.com/tx/" + tx);
-        setTimeout(refreshOnChainState, 6000);
-      } catch (e) {
-        logRpc("Wallet swap error: " + e.message);
-      }
-    }
-
-    // 16-Bracket Simulator
-    function onPresetChange() {
-      updateSim();
-    }
-
-    function updateSim() {
-      const [ticker, closeStr, bandStr, escrowStr] = document.getElementById("assetSelect").value.split("|");
-      const closePx = parseFloat(closeStr);
-      const bandPct = parseFloat(bandStr);
-      const escrowPct = parseFloat(escrowStr);
-      document.getElementById("presetMeta").textContent = `${ticker} · safeBand: ±${bandPct.toFixed(2)}% · Escrow: ${escrowPct}%`;
-
-      const sellMult = parseInt(document.getElementById("rngSellMult").value, 10) / 100;
-      const openMult = parseInt(document.getElementById("rngOpenMult").value, 10) / 100;
-      const shares = parseInt(document.getElementById("rngShares").value, 10);
-
-      const sellPx = closePx * sellMult;
-      const openPx = closePx * openMult;
-      const safeCeiling = closePx * (1 + bandPct / 100);
-
-      document.getElementById("lblSellPx").textContent = `$${sellPx.toFixed(2)} (${((sellMult - 1) * 100 >= 0 ? "+" : "") + ((sellMult - 1) * 100).toFixed(1)}%)`;
-      document.getElementById("lblOpenPx").textContent = `$${openPx.toFixed(2)} (${((openMult - 1) * 100 >= 0 ? "+" : "") + ((openMult - 1) * 100).toFixed(1)}%)`;
-      document.getElementById("lblShares").textContent = shares.toLocaleString() + " shares";
-
-      const grossNotional = sellPx * shares;
-      const devRatio = Math.max(0, (sellPx - safeCeiling) / closePx);
-      const surgeFeeRate = devRatio <= 0 ? 0.003 : Math.min(0.30, 0.003 + devRatio * 0.12);
-      const feeUsd = grossNotional * surgeFeeRate;
-      const netPostFee = grossNotional - feeUsd;
-
-      const ceilingNotional = safeCeiling * shares;
-      const excessUsd = Math.max(0, netPostFee - ceilingNotional);
-      const escrowedUsd = excessUsd * (escrowPct / 100);
-      const immediateSellerUsd = netPostFee - escrowedUsd;
-
-      let unlockedSellerUsd = 0;
-      let slashedUsd = 0;
-      if (escrowedUsd > 0) {
-        if (openPx >= sellPx) {
-          unlockedSellerUsd = escrowedUsd;
-        } else if (openPx <= safeCeiling) {
-          slashedUsd = escrowedUsd;
-        } else {
-          const verifiedFrac = (openPx - safeCeiling) / (sellPx - safeCeiling);
-          unlockedSellerUsd = escrowedUsd * verifiedFrac;
-          slashedUsd = escrowedUsd - unlockedSellerUsd;
-        }
-      }
-
-      const lpDonateUsd = slashedUsd * 0.65;
-      const buyerReliefUsd = slashedUsd * 0.35;
-      const totalSellerUsd = immediateSellerUsd + unlockedSellerUsd;
-      const totalLpUsd = feeUsd + lpDonateUsd;
-
-      const fmt0 = (n) => "$" + Math.round(n).toLocaleString("en-US");
-      document.getElementById("simSeller").textContent = fmt0(totalSellerUsd);
-      document.getElementById("simEscrowed").textContent = fmt0(escrowedUsd);
-      document.getElementById("simLpTotal").textContent = fmt0(totalLpUsd);
-      document.getElementById("simBuyer").textContent = fmt0(buyerReliefUsd);
-
-      const tot = Math.max(1, feeUsd + totalSellerUsd + lpDonateUsd + buyerReliefUsd);
-      document.getElementById("barFee").style.width = ((feeUsd / tot) * 100).toFixed(1) + "%";
-      document.getElementById("barSeller").style.width = ((totalSellerUsd / tot) * 100).toFixed(1) + "%";
-      document.getElementById("barLp").style.width = ((lpDonateUsd / tot) * 100).toFixed(1) + "%";
-      document.getElementById("barBuyer").style.width = ((buyerReliefUsd / tot) * 100).toFixed(1) + "%";
-    }
-
-    updateSim();
-    refreshOnChainState();
+    renderSliders();
+    recompute();
+    document.getElementById("ercHexInput").value = SAMPLE_ERC7751;
+    decodeHexBox();
   </script>
 </body>
 </html>

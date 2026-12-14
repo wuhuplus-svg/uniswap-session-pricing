@@ -1,63 +1,19 @@
 export const SituationCode = {
     NONE: 0,
-    OFF_HOURS_SOFT_GUARD_CONFIRM: 1,
+    OFF_HOURS_MAX_FEE_EXCEEDED: 1,
     REOPEN_AWAITING_FIRST_PRINT: 2,
     ORACLE_FEED_STALE: 3,
     CORPORATE_ACTION_HALT: 4,
-    EXACT_OUTPUT_IN_ESCROW_ZONE: 5,
-    LENDING_EQUITY_LEG_FROZEN: 6,
-    OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED: 7,
-    CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED: 8,
-    SAME_BLOCK_JIT_LIQUIDITY_BLOCKED: 9
+    LENDING_EQUITY_LEG_FROZEN: 5
 };
 export const SITUATION_NAMES = {
     0: "NONE",
-    1: "OFF_HOURS_SOFT_GUARD_CONFIRM",
+    1: "OFF_HOURS_MAX_FEE_EXCEEDED",
     2: "REOPEN_AWAITING_FIRST_PRINT",
     3: "ORACLE_FEED_STALE",
     4: "CORPORATE_ACTION_HALT",
-    5: "EXACT_OUTPUT_IN_ESCROW_ZONE",
-    6: "LENDING_EQUITY_LEG_FROZEN",
-    7: "OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED",
-    8: "CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED",
-    9: "SAME_BLOCK_JIT_LIQUIDITY_BLOCKED"
+    5: "LENDING_EQUITY_LEG_FROZEN"
 };
-export const VAULT_16_BRACKETS_UPPER_OFFSET_BPS = [
-    500,
-    1000,
-    1500,
-    2500,
-    4000,
-    6000,
-    8000,
-    10000,
-    13000,
-    16000,
-    20000,
-    25000,
-    30000,
-    40000,
-    60000,
-    250000
-];
-export const REGRESSIVE_BUYER_RECOVERY_BPS = [
-    5000,
-    4800,
-    4500,
-    4200,
-    3800,
-    3500,
-    3300,
-    3000,
-    2800,
-    2600,
-    2400,
-    2200,
-    2000,
-    1800,
-    1600,
-    1500
-];
 const RC = [
     0x0000000000000001n,
     0x0000000000008082n,
@@ -140,6 +96,7 @@ const MASK64 = 0xffffffffffffffffn;
 const MASK128 = (1n << 128n) - 1n;
 const MASK40 = 0xffffffffffn;
 const WAD = 10n ** 18n;
+const MAX_V4_FEE_PIPS = 999_900;
 function rotl64(x, n) {
     return (x << BigInt(n) | x >> BigInt(64 - n)) & MASK64;
 }
@@ -239,6 +196,12 @@ export function formatPremiumFromWad(currentWad, boundWad) {
             formatted: "<+0.01%"
         };
     }
+    if (diff < 0n && bps === 0n) {
+        return {
+            bps: -1n,
+            formatted: "<-0.01%"
+        };
+    }
     const sign = diff > 0n ? "+" : diff < 0n ? "-" : "";
     const absBps = bps < 0n ? -bps : bps;
     const intPct = absBps / 100n;
@@ -322,48 +285,31 @@ export function decodeSessionRevert(revertHex) {
     const prem = formatPremiumFromWad(currentPriceWad, boundPriceWad);
     const resumeFormattedET = formatEasternResumeTime(resumeTimestamp);
     const situationName = SITUATION_NAMES[situationCode] ?? `UNKNOWN_${situationCode}`;
-    const canRetryWithOptIn = situationCode === SituationCode.OFF_HOURS_SOFT_GUARD_CONFIRM;
-    const requiresExplicitBeneficiary = situationCode === SituationCode.OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED;
+    const canRetryWithoutFeeCap = situationCode === SituationCode.OFF_HOURS_MAX_FEE_EXCEEDED;
     const govTagEn = isEmergencyOverride ? " [Emergency Risk Ratchet Active]" : "";
     const govTagZh = isEmergencyOverride ? "【紧急风控收紧状态】" : "";
     let messageEn = "";
     let messageZh = "";
     switch(situationCode){
-        case SituationCode.OFF_HOURS_SOFT_GUARD_CONFIRM:
-            messageEn = `U.S. stock market closed.${govTagEn} On-chain price ($${currentPriceFormattedUsd}) exceeds the safe off-hours threshold ($${boundPriceFormattedUsd}, ${prem.formatted}). Confirm off-hours premium to trade now, or wait until reopen (${resumeFormattedET}).`;
-            messageZh = `美股当前休市${govTagZh}：链上价格（$${currentPriceFormattedUsd}）已超出休市免冻安全线（$${boundPriceFormattedUsd}，溢价 ${prem.formatted}）。如确认接受休市高溢价与波动风险可勾选确认继续，或等待开盘恢复（${resumeFormattedET}）。`;
+        case SituationCode.OFF_HOURS_MAX_FEE_EXCEEDED:
+            messageEn = `Dynamic LP fee cap exceeded.${govTagEn} Post-swap price ($${currentPriceFormattedUsd}) deviates from predicted fair value ($${boundPriceFormattedUsd}, ${prem.formatted}), pushing the continuous LP fee above your wallet's max-fee limit. Raise maxAcceptableFeePips (or pass empty hookData) to execute immediately with zero escrow, or wait until ${resumeFormattedET}.`;
+            messageZh = `动态 LP 费率超过钱包保护上限${govTagZh}：交易后价格（$${currentPriceFormattedUsd}）偏离预测公允价（$${boundPriceFormattedUsd}，偏离 ${prem.formatted}）。可调高费率上限（或传空 hookData）立即当场成交（零资金冻结），或等待 ${resumeFormattedET}。`;
             break;
         case SituationCode.REOPEN_AWAITING_FIRST_PRINT:
-            messageEn = `Market reopen window reached (${resumeFormattedET}). Swaps are paused briefly awaiting the first verified live NYSE/Nasdaq print to protect LPs from stale-price sniping.`;
+            messageEn = `Market reopen window reached (${resumeFormattedET}). Swaps and borrows are paused briefly awaiting the first verified live NYSE/Nasdaq print.`;
             messageZh = `已到达美股开盘时间窗口（${resumeFormattedET}），正在等待纽交所/纳斯达克首笔真实成交价上链锚定，预计数秒后自动恢复。`;
             break;
         case SituationCode.ORACLE_FEED_STALE:
-            messageEn = `Reference equity oracle feed is stale during active market hours.${govTagEn} Trading paused for safety (${resumeFormattedET}).`;
-            messageZh = `交易时段底层股票预言机心跳超时${govTagZh}，为防止故障报价受损已临时暂停交易（${resumeFormattedET}）。`;
+            messageEn = `Reference equity oracle feed is stale or uninitialized.${govTagEn} Operation paused for safety (${resumeFormattedET}).`;
+            messageZh = `底层股票预言机心跳超时或未初始化${govTagZh}，已临时暂停操作（${resumeFormattedET}）。`;
             break;
         case SituationCode.CORPORATE_ACTION_HALT:
             messageEn = `Asset trading temporarily halted due to exchange LULD / corporate action or guardian circuit breaker.${govTagEn} Status: ${resumeFormattedET}.`;
-            messageZh = `该股票代币因交易所停牌、拆合股公司行动或风控熔断暂停交易${govTagZh}（恢复时间：${resumeFormattedET}）。`;
-            break;
-        case SituationCode.EXACT_OUTPUT_IN_ESCROW_ZONE:
-            messageEn = `Trading in the off-hours escrow/protection zone requires an Exact-Input swap until ${resumeFormattedET}.`;
-            messageZh = `休市超额溢价区间交易请切换为“固定输入数量（Exact Input）”模式，以便执行托管或保护锁仓（${resumeFormattedET}）。`;
+            messageZh = `该股票代币因交易所停牌、公司行动或风控熔断暂停操作${govTagZh}（状态：${resumeFormattedET}）。`;
             break;
         case SituationCode.LENDING_EQUITY_LEG_FROZEN:
             messageEn = `Liquidation paused while underlying equity market is closed until ${resumeFormattedET}.`;
             messageZh = `底层美股休市期间冻结单一股票腿微小误差清算，将于 ${resumeFormattedET} 恢复。`;
-            break;
-        case SituationCode.OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED:
-            messageEn = `Off-hours escrow or buyer protection requires an explicit wallet beneficiary address in SwapHookData so proceeds are never trapped in a router.`;
-            messageZh = `休市超额卖出托管或买方锁仓保护需在 SwapHookData 中填入真实收款钱包地址，防止托管凭证落入公共路由合约。`;
-            break;
-        case SituationCode.CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED:
-            messageEn = `Single sell order spans from above to below the off-hours safe ceiling ($${boundPriceFormattedUsd}). Set sqrtPriceLimitX96 at $${boundPriceFormattedUsd} or split into two swaps.`;
-            messageZh = `单笔卖单从休市免冻线（$${boundPriceFormattedUsd}）上方直接砸穿至下方，请将价格下限设在 $${boundPriceFormattedUsd} 或拆分为两笔交易。`;
-            break;
-        case SituationCode.SAME_BLOCK_JIT_LIQUIDITY_BLOCKED:
-            messageEn = `Same-block JIT liquidity add/remove or LP reserve flush is blocked to protect passive LPs.`;
-            messageZh = `禁止同一区块内闪电增减流动性（JIT LP）或抢跑提取捐赠储备金，以保护真实做市商收益。`;
             break;
         default:
             messageEn = `Session policy restriction active (${resumeFormattedET}).`;
@@ -385,103 +331,87 @@ export function decodeSessionRevert(revertHex) {
         premiumFormatted: prem.formatted,
         resumeTimestamp,
         resumeFormattedET,
-        canRetryWithOptIn,
-        requiresExplicitBeneficiary,
+        canRetryWithoutFeeCap,
         messageEn,
         messageZh
     };
 }
 export function encodeSwapHookData(params) {
-    if (typeof params.beneficiary !== "string") {
-        throw new Error("Beneficiary must be a hex address string");
+    if (!Number.isInteger(params.maxAcceptableFeePips) || params.maxAcceptableFeePips < 0 || params.maxAcceptableFeePips > 1_000_000) {
+        throw new Error(`Invalid maxAcceptableFeePips (must be integer 0..1000000): ${params.maxAcceptableFeePips}`);
     }
-    const addrClean = strip0x(params.beneficiary.trim()).toLowerCase();
-    if (!/^[0-9a-f]{40}$/.test(addrClean) || /^0{40}$/.test(addrClean)) {
-        throw new Error(`Invalid non-zero EVM hex address: ${params.beneficiary}`);
-    }
-    const word0 = addrClean.padStart(64, "0");
-    const word1 = (params.confirmOffHoursPremium ? "1" : "0").padStart(64, "0");
-    const word2 = (params.lockForBuyerProtection ? "1" : "0").padStart(64, "0");
-    return "0x" + word0 + word1 + word2;
+    const word0 = (params.enforceMaxFeeGuard ? "1" : "0").padStart(64, "0");
+    const word1 = BigInt(params.maxAcceptableFeePips).toString(16).padStart(64, "0");
+    return "0x" + word0 + word1;
 }
-export function previewSellerOffHoursExit(params) {
-    if (params.sharesSold <= 0 || params.executionPriceUsd <= 0 || params.safeCeilingUsd <= 0 || params.sellerEscrowRatioBps < 0 || params.sellerEscrowRatioBps > 10_000) {
-        throw new Error("Invalid seller preview parameters");
+export function predictPeerReturn2x2(members, returnsVec, targetIdx, depthRefL0Usd = 1_000_000, kappa = 0.12, excludeSelf = false) {
+    if (!Array.isArray(members) || members.length === 0 || members.length > 8 || returnsVec.length !== members.length || !Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= members.length || !Number.isFinite(depthRefL0Usd) || depthRefL0Usd <= 0 || !Number.isFinite(kappa) || kappa <= 0) {
+        throw new Error("Invalid peer prediction inputs");
     }
-    const feePips = params.lpFeePips ?? 0;
-    if (feePips < 0 || feePips > 1_000_000) {
-        throw new Error("Invalid lpFeePips");
-    }
-    const grossCurveUsd = params.sharesSold * params.executionPriceUsd;
-    const lpFeeDeductedUsd = grossCurveUsd * feePips / 1_000_000;
-    const netPostFeeQuoteUsd = grossCurveUsd - lpFeeDeductedUsd;
-    const netExecPriceUsd = netPostFeeQuoteUsd / params.sharesSold;
-    if (netExecPriceUsd <= params.safeCeilingUsd) {
-        return {
-            grossQuoteUsd: Number(grossCurveUsd.toFixed(4)),
-            lpFeeDeductedUsd: Number(lpFeeDeductedUsd.toFixed(4)),
-            netPostFeeQuoteUsd: Number(netPostFeeQuoteUsd.toFixed(4)),
-            immediateCashUsd: Number(netPostFeeQuoteUsd.toFixed(4)),
-            escrowedUntilReopenUsd: 0,
-            stabilizerBonusImmediateUsd: 0,
-            expectedMondayUnlockedUsd: 0,
-            expectedMondaySlashedUsd: 0
-        };
-    }
-    const safePortionUsd = params.sharesSold * params.safeCeilingUsd;
-    const excessUsd = netPostFeeQuoteUsd - safePortionUsd;
-    const escrowedUntilReopenUsd = excessUsd * params.sellerEscrowRatioBps / 10_000;
-    const stabilizerBonusImmediateUsd = excessUsd - escrowedUntilReopenUsd;
-    const immediateCashUsd = safePortionUsd + stabilizerBonusImmediateUsd;
-    let expectedMondayUnlockedUsd = escrowedUntilReopenUsd;
-    let expectedMondaySlashedUsd = 0;
-    if (typeof params.expectedReopenPriceUsd === "number" && params.expectedReopenPriceUsd > 0) {
-        const reopen = params.expectedReopenPriceUsd;
-        if (reopen <= params.safeCeilingUsd) {
-            expectedMondayUnlockedUsd = 0;
-            expectedMondaySlashedUsd = escrowedUntilReopenUsd;
-        } else if (reopen < netExecPriceUsd) {
-            const verifiedFrac = (reopen - params.safeCeilingUsd) / (netExecPriceUsd - params.safeCeilingUsd);
-            expectedMondayUnlockedUsd = escrowedUntilReopenUsd * verifiedFrac;
-            expectedMondaySlashedUsd = escrowedUntilReopenUsd - expectedMondayUnlockedUsd;
+    let m11 = 1;
+    let m12 = 0;
+    let m22 = 1;
+    let rhs1 = 0;
+    let rhs2 = 0;
+    for(let j = 0; j < members.length; j++){
+        const mj = members[j];
+        const rRaw = returnsVec[j];
+        if (!mj || !Number.isFinite(rRaw) || !Number.isFinite(mj.advWeight) || !Number.isFinite(mj.factor1Loading) || !Number.isFinite(mj.factor2Loading) || !Number.isFinite(mj.totalVar) || !Number.isFinite(mj.idioVar) || !Number.isFinite(mj.residScaleSigma) || !Number.isFinite(mj.effectiveDepthUsd) || mj.advWeight <= 0 || mj.factor1Loading <= 0 || mj.idioVar <= 0 || mj.totalVar < mj.idioVar || mj.residScaleSigma <= 0 || mj.effectiveDepthUsd < 0) {
+            throw new Error(`Invalid PeerMemberSpec or return at index ${j}`);
         }
+        if (excludeSelf && j === targetIdx) continue;
+        if (mj.effectiveDepthUsd === 0) continue;
+        const wt = mj.advWeight * (mj.effectiveDepthUsd / (mj.effectiveDepthUsd + depthRefL0Usd));
+        if (wt <= 0) continue;
+        const denom = wt * mj.idioVar + kappa * mj.totalVar;
+        if (denom <= 0) continue;
+        m11 += wt * mj.factor1Loading * mj.factor1Loading / denom;
+        m12 += wt * mj.factor1Loading * mj.factor2Loading / denom;
+        m22 += wt * mj.factor2Loading * mj.factor2Loading / denom;
+        const rClamped = Math.max(-20, Math.min(20, rRaw));
+        rhs1 += wt * mj.factor1Loading * rClamped / denom;
+        rhs2 += wt * mj.factor2Loading * rClamped / denom;
     }
-    return {
-        grossQuoteUsd: Number(grossCurveUsd.toFixed(4)),
-        lpFeeDeductedUsd: Number(lpFeeDeductedUsd.toFixed(4)),
-        netPostFeeQuoteUsd: Number(netPostFeeQuoteUsd.toFixed(4)),
-        immediateCashUsd: Number(immediateCashUsd.toFixed(4)),
-        escrowedUntilReopenUsd: Number(escrowedUntilReopenUsd.toFixed(4)),
-        stabilizerBonusImmediateUsd: Number(stabilizerBonusImmediateUsd.toFixed(4)),
-        expectedMondayUnlockedUsd: Number(expectedMondayUnlockedUsd.toFixed(4)),
-        expectedMondaySlashedUsd: Number(expectedMondaySlashedUsd.toFixed(4))
-    };
+    const det = Math.max(1, m11 * m22 - m12 * m12);
+    const f1 = (m22 * rhs1 - m12 * rhs2) / det;
+    const f2 = (-m12 * rhs1 + m11 * rhs2) / det;
+    const mi = members[targetIdx];
+    return mi.factor1Loading * f1 + mi.factor2Loading * f2;
 }
-export function previewBuyerRegressiveProtection(params) {
-    if (params.sharesLocked <= 0 || params.anchorClosePriceUsd <= 0 || params.executionPriceUsd <= params.safeCeilingUsd) {
-        return {
-            bracketIndex: 0,
-            regressiveRecoveryRateBps: 0,
-            maxTargetReliefUsd: 0
-        };
+function softplus(w) {
+    return Math.max(0, w) + Math.log1p(Math.exp(-Math.abs(w)));
+}
+export function previewContinuousPathFee(curve, uPre, uPost, peerOnlyHatReturn = 0) {
+    if (!Number.isFinite(curve.minFeePips) || !Number.isFinite(curve.normalFeePips) || !Number.isFinite(curve.maxSurgeFeePips) || !Number.isFinite(curve.slopeK) || !Number.isFinite(uPre) || !Number.isFinite(uPost) || !Number.isFinite(peerOnlyHatReturn) || curve.minFeePips <= 0 || curve.normalFeePips <= curve.minFeePips || curve.maxSurgeFeePips <= curve.normalFeePips || curve.maxSurgeFeePips > MAX_V4_FEE_PIPS || curve.slopeK <= 0) {
+        throw new Error("Invalid continuous curve parameters");
     }
-    let topBracket = 0;
-    for(let b = 0; b < VAULT_16_BRACKETS_UPPER_OFFSET_BPS.length; b++){
-        const loBps = b === 0 ? 0 : VAULT_16_BRACKETS_UPPER_OFFSET_BPS[b - 1];
-        const loUsd = params.anchorClosePriceUsd * (1 + loBps / 10_000);
-        if (params.executionPriceUsd > loUsd) {
-            topBracket = b;
-        } else {
-            break;
-        }
+    const w0 = Math.log((curve.maxSurgeFeePips - curve.normalFeePips) / (curve.normalFeePips - curve.minFeePips));
+    const uPreClamped = Math.max(-1000, Math.min(1000, uPre));
+    const uPostClamped = Math.max(-1000, Math.min(1000, uPost));
+    const wPre = curve.slopeK * uPreClamped - w0;
+    const wPost = curve.slopeK * uPostClamped - w0;
+    const dw = Math.abs(wPost - wPre);
+    let avgSig;
+    if (dw < 1e-4) {
+        const wMid = 0.5 * (wPre + wPost);
+        avgSig = 1 / (1 + Math.exp(-wMid));
+    } else {
+        avgSig = Math.min(1, Math.abs(softplus(wPost) - softplus(wPre)) / dw);
     }
-    const rateBps = REGRESSIVE_BUYER_RECOVERY_BPS[topBracket];
-    const floorUsd = Math.max(params.safeCeilingUsd, params.expectedReopenPriceUsd);
-    const bubblePerShare = Math.max(0, params.executionPriceUsd - floorUsd);
-    const maxTargetReliefUsd = params.sharesLocked * bubblePerShare * rateBps / 10_000;
+    const endSig = 1 / (1 + Math.exp(-wPost));
+    const gamma = curve.sectorDriftGammaPips ?? 0;
+    const dScale = curve.driftScale ?? 0.2;
+    if (!Number.isFinite(gamma) || gamma < 0 || !Number.isFinite(dScale) || gamma > 0 && dScale <= 0) {
+        throw new Error("Invalid sector drift parameters");
+    }
+    const clampedHat = Math.max(-20, Math.min(20, peerOnlyHatReturn));
+    const driftPips = gamma > 0 && dScale > 0 && clampedHat !== 0 ? Math.floor(gamma * Math.pow(Math.tanh(clampedHat / dScale), 2)) : 0;
+    const span = curve.maxSurgeFeePips - curve.minFeePips;
+    const pathAvgFeePips = Math.min(MAX_V4_FEE_PIPS, Math.max(curve.minFeePips, curve.minFeePips + Math.floor(span * avgSig + 0.5) + driftPips));
+    const endMarginalFeePips = Math.min(MAX_V4_FEE_PIPS, Math.max(curve.minFeePips, curve.minFeePips + Math.floor(span * endSig + 0.5) + driftPips));
     return {
-        bracketIndex: topBracket,
-        regressiveRecoveryRateBps: rateBps,
-        maxTargetReliefUsd: Number(maxTargetReliefUsd.toFixed(4))
+        pathAvgFeePips,
+        endMarginalFeePips,
+        centerShiftW0: w0
     };
 }

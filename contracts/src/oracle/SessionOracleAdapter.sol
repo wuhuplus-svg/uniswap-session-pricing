@@ -15,14 +15,17 @@ interface IAggregatorV3 {
 }
 
 /// @title SessionOracleAdapter
-/// @notice Audited V2.1 RWA Session Clock, Persistent Reopen Print Registry & One-Way High-Depth Witness.
-/// @dev Remediates SC-H02 (persists exact 09:30 ET reopen print per session day),
-///      SC-H04 (AggregatorV3 close tracking, strict round staleness, and unified `reopenAnchorTimestamp`),
-///      SC-M01 (year-keyed holiday bitmaps + unconfigured holiday fail-safe), and SC-L01 (Ownable2Step + setFeeder).
+/// @notice Audited V3.1 Zero-Custody RWA Session Clock, Verified Close Tracker & One-Way High-Depth Witness.
+/// @dev Security remediations:
+///      - CRITICAL-01 / H-01: Preserves `nextReopenTimestamp = todayOpenUtc` during `REOPEN_AWAITING_FEED`
+///        and tracks `lastRegularCloseAt` across midnight/weekend rollovers.
+///      - H-04: Classifies `AggregatorV3.updatedAt` directly via `NYSECalendar.classifyTimestamp` (handling
+///        `13:00 ET` early-close half-days and preventing `00:00:00 ET` midnight close-price snap-backs).
+///      - M-02: Fails closed to `ORACLE_STALE` whenever `closePriceWad == 0` (even during off-hours).
+///      - L-04: Wraps `IAggregatorV3` calls in `try/catch` so upstream reverts map cleanly to `ORACLE_STALE`.
+///      - LOW-03 / I-01 / I-02: Removed dead V2 escrow methods/storage and skipped witness SLOAD on sector pools.
 contract SessionOracleAdapter is ISessionTypes {
     uint256 public constant MAX_WITNESS_STALENESS = 15 minutes;
-    // If no print arrives within 45 min after calendar 09:30 ET, treat day as unconfigured holiday/closure
-    // rather than bricking 24/7 DEX swaps all day in `REOPEN_AWAITING_FEED` (SC-M01 defense-in-depth).
     uint256 public constant MAX_REOPEN_AWAIT_WINDOW = 45 minutes;
 
     enum StreamStatusOverride {
@@ -38,27 +41,25 @@ contract SessionOracleAdapter is ISessionTypes {
         uint256 manualPrimaryPriceWad;   // Direct stream/keeper pushed regular/live price (1e18 WAD)
         uint256 lastRegularCloseWad;     // Last verified regular-session print (1e18 WAD)
         uint40 primaryUpdatedAt;
+        uint40 lastRegularCloseAt;       // Exact timestamp of `lastRegularCloseWad`
         uint40 firstReopenPrintAt;       // Timestamp when first print >= current day 09:30 ET arrived
         uint40 lastTrackedOpenUtc;       // Tracks which trading day `firstReopenPrintAt` belongs to
         StreamStatusOverride statusOverride;
     }
 
     struct CrossChainWitness {
-        uint256 twapPriceWad;            // Time-weighted average price on external reference venue (1e18 WAD)
-        uint256 venueLiquidityUsdWad;    // Verified TVL depth of external venue in 18-dec USD
+        uint256 twapPriceWad;
+        uint256 venueLiquidityUsdWad;
         uint40 updatedAt;
     }
 
     address public owner;
     address public pendingOwner;
     address public feeder;
-    address public authorizedHook;
 
     mapping(uint256 => NYSECalendar.YearBitmaps) public yearlyBitmaps;
     mapping(PoolId => AssetFeedConfig) public assetFeeds;
     mapping(PoolId => CrossChainWitness) public crossChainWitnesses;
-    // Immutable persisted 09:30 ET reopen print for each `(poolId, sessionOpenUtc)` (fixes SC-H02 intraday timing game)
-    mapping(PoolId => mapping(uint40 => uint256)) public reopenPrintByOpenUtc;
 
     error Unauthorized();
     error InvalidAddress();
@@ -70,7 +71,6 @@ contract SessionOracleAdapter is ISessionTypes {
     event PrimaryPrintPushed(
         PoolId indexed poolId, uint256 priceWad, uint40 updatedAt, bool isRegularPrint, StreamStatusOverride status
     );
-    event ReopenPrintLatched(PoolId indexed poolId, uint40 indexed sessionOpenUtc, uint256 reopenPriceWad);
     event CrossChainWitnessUpdated(
         PoolId indexed poolId, uint256 twapPriceWad, uint256 venueLiquidityUsdWad, uint40 updatedAt
     );
@@ -85,11 +85,6 @@ contract SessionOracleAdapter is ISessionTypes {
 
     modifier onlyAuthorized() {
         if (msg.sender != owner && msg.sender != feeder) revert Unauthorized();
-        _;
-    }
-
-    modifier onlyHook() {
-        if (msg.sender != authorizedHook) revert Unauthorized();
         _;
     }
 
@@ -119,12 +114,6 @@ contract SessionOracleAdapter is ISessionTypes {
         feeder = newFeeder;
     }
 
-    function setAuthorizedHook(address _hook) external onlyOwner {
-        if (_hook == address(0)) revert InvalidAddress();
-        authorizedHook = _hook;
-    }
-
-    /// @notice Configures NYSE holiday & early-close bitmaps for a specific calendar `year` (e.g. 2026, 2027)
     function setYearlyCalendarBitmaps(
         uint256 year,
         uint256 _holidayLow,
@@ -149,9 +138,9 @@ contract SessionOracleAdapter is ISessionTypes {
         cfg.lastRegularCloseWad = initialCloseWad;
         cfg.manualPrimaryPriceWad = initialCloseWad;
         cfg.primaryUpdatedAt = uint40(block.timestamp);
+        cfg.lastRegularCloseAt = uint40(block.timestamp);
     }
 
-    /// @notice Updates primary equity print (via pull-stream verifier or authorized keeper)
     function pushPrimaryPrint(
         PoolId poolId,
         uint256 priceWad,
@@ -164,24 +153,21 @@ contract SessionOracleAdapter is ISessionTypes {
         cfg.primaryUpdatedAt = uint40(block.timestamp);
         cfg.statusOverride = statusOverride;
 
-        (, uint40 currentOpenUtc,) = _classifyNow();
+        (, uint40 currentOpenUtc,,) = _classifyTimestamp(block.timestamp);
 
         if (isRegularSessionPrint) {
             cfg.lastRegularCloseWad = priceWad;
+            cfg.lastRegularCloseAt = uint40(block.timestamp);
             if (block.timestamp >= currentOpenUtc && cfg.lastTrackedOpenUtc != currentOpenUtc) {
                 cfg.lastTrackedOpenUtc = currentOpenUtc;
                 cfg.firstReopenPrintAt = uint40(block.timestamp);
-            }
-            if (block.timestamp >= currentOpenUtc && reopenPrintByOpenUtc[poolId][currentOpenUtc] == 0) {
-                reopenPrintByOpenUtc[poolId][currentOpenUtc] = priceWad;
-                emit ReopenPrintLatched(poolId, currentOpenUtc, priceWad);
             }
         }
 
         emit PrimaryPrintPushed(poolId, priceWad, uint40(block.timestamp), isRegularSessionPrint, statusOverride);
     }
 
-    /// @notice Syncs push-based `AggregatorV3` live prints into persistent close & reopen checkpoints (fixes SC-H04)
+    /// @notice Syncs push-based `AggregatorV3` regular-hours prints regardless of when sync is called (fixes H-04)
     function syncAggregatorCheckpoint(PoolId poolId) external {
         AssetFeedConfig storage cfg = assetFeeds[poolId];
         if (cfg.primaryAggregator == address(0)) return;
@@ -189,21 +175,17 @@ contract SessionOracleAdapter is ISessionTypes {
         (uint256 livePriceWad, uint40 updatedAt) = _readPrimaryPrice(cfg);
         if (livePriceWad == 0 || updatedAt == 0) return;
 
-        (NYSECalendar.CalendarWindow calWin, uint40 todayOpenUtc,) = _classifyNow();
-        if (calWin == NYSECalendar.CalendarWindow.REGULAR && updatedAt >= todayOpenUtc) {
+        (NYSECalendar.CalendarWindow printWin, uint40 printDayOpenUtc,,) = _classifyTimestamp(updatedAt);
+        if (printWin == NYSECalendar.CalendarWindow.REGULAR && updatedAt >= cfg.lastRegularCloseAt) {
             cfg.lastRegularCloseWad = livePriceWad;
-            if (cfg.lastTrackedOpenUtc != todayOpenUtc) {
-                cfg.lastTrackedOpenUtc = todayOpenUtc;
+            cfg.lastRegularCloseAt = updatedAt;
+            if (cfg.lastTrackedOpenUtc != printDayOpenUtc) {
+                cfg.lastTrackedOpenUtc = printDayOpenUtc;
                 cfg.firstReopenPrintAt = updatedAt;
-            }
-            if (reopenPrintByOpenUtc[poolId][todayOpenUtc] == 0) {
-                reopenPrintByOpenUtc[poolId][todayOpenUtc] = livePriceWad;
-                emit ReopenPrintLatched(poolId, todayOpenUtc, livePriceWad);
             }
         }
     }
 
-    /// @notice Updates auxiliary external-chain TWAP witness (e.g., high-TVL Ethereum/Arbitrum/24x7 venue)
     function pushCrossChainWitness(PoolId poolId, uint256 twapPriceWad, uint256 venueLiquidityUsdWad)
         external
         onlyAuthorized
@@ -217,27 +199,7 @@ contract SessionOracleAdapter is ISessionTypes {
         emit CrossChainWitnessUpdated(poolId, twapPriceWad, venueLiquidityUsdWad, uint40(block.timestamp));
     }
 
-    /// @notice Returns verified persisted reopen print for `targetReopenUtc`, latching current regular print if on that day
-    function getOrLatchVerifiedReopenPrint(PoolId poolId, SessionPolicy memory policy, uint40 targetReopenUtc)
-        external
-        onlyHook
-        returns (uint256 reopenPriceWad)
-    {
-        reopenPriceWad = reopenPrintByOpenUtc[poolId][targetReopenUtc];
-        if (reopenPriceWad > 0) return reopenPriceWad;
-
-        SessionSnapshot memory snap = evaluateSession(poolId, policy, 0);
-        if (
-            (snap.state == SessionState.REGULAR_OPEN || snap.state == SessionState.REOPEN_DECAY)
-                && snap.sessionOpenTimestamp == targetReopenUtc && snap.primaryUpdatedAt >= targetReopenUtc
-        ) {
-            reopenPriceWad = snap.closePriceWad;
-            reopenPrintByOpenUtc[poolId][targetReopenUtc] = reopenPriceWad;
-            emit ReopenPrintLatched(poolId, targetReopenUtc, reopenPriceWad);
-        }
-    }
-
-    /// @notice Evaluates session state & one-way cross-chain adjusted reference price
+    /// @notice Evaluates session state, persistent regular close anchor, and standalone cross-chain witness
     function evaluateSession(PoolId poolId, SessionPolicy memory policy, uint256 localSpotPriceWad)
         public
         view
@@ -246,21 +208,25 @@ contract SessionOracleAdapter is ISessionTypes {
         AssetFeedConfig memory cfg = assetFeeds[poolId];
         (uint256 livePriceWad, uint40 updatedAt) = _readPrimaryPrice(cfg);
         (NYSECalendar.CalendarWindow calWin, uint40 todayOpenUtc, uint40 nextOpenUtc, bool curYearConfigured) =
-            _classifyNowWithConfig();
+            _classifyTimestamp(block.timestamp);
 
         snap.primaryUpdatedAt = updatedAt;
         snap.sessionOpenTimestamp = todayOpenUtc;
         snap.nextReopenTimestamp = nextOpenUtc;
 
-        // Reflect AggregatorV3 updates only when `updatedAt` fell inside today's regular window [09:30, 16:00 ET]
-        uint256 latestKnownClose = cfg.lastRegularCloseWad > 0 ? cfg.lastRegularCloseWad : livePriceWad;
-        if (
-            cfg.primaryAggregator != address(0) && livePriceWad > 0 && updatedAt >= todayOpenUtc
-                && updatedAt <= uint256(todayOpenUtc) + 23_400
-        ) {
-            latestKnownClose = livePriceWad;
+        // Classify `updatedAt` directly so Friday closing prints remain valid across 16:00 ET & 00:00 ET midnight
+        // and 13:00 ET early-close half-days are respected (fixes H-04)
+        uint256 latestKnownClose = cfg.lastRegularCloseWad;
+        uint40 latestCloseAt = cfg.lastRegularCloseAt;
+        if (cfg.primaryAggregator != address(0) && livePriceWad > 0 && updatedAt > 0 && updatedAt >= latestCloseAt) {
+            (NYSECalendar.CalendarWindow printWin,,,) = _classifyTimestamp(updatedAt);
+            if (printWin == NYSECalendar.CalendarWindow.REGULAR) {
+                latestKnownClose = livePriceWad;
+                latestCloseAt = updatedAt;
+            }
         }
         snap.closePriceWad = latestKnownClose;
+        snap.lastRegularCloseAt = latestCloseAt;
 
         // 1. Determine SessionState
         if (cfg.statusOverride == StreamStatusOverride.CORPORATE_PAUSE) {
@@ -272,21 +238,26 @@ contract SessionOracleAdapter is ISessionTypes {
         } else if (
             cfg.statusOverride == StreamStatusOverride.STREAM_REGULAR || calWin == NYSECalendar.CalendarWindow.REGULAR
         ) {
-            if (livePriceWad == 0 || updatedAt == 0) {
+            // For manual/stream feeds, require a verified regular-session print (`isRegularSessionPrint == true`) to unlock 09:30 ET reopen (fixes R2-L-02)
+            uint256 regPriceWad = cfg.primaryAggregator == address(0) ? cfg.lastRegularCloseWad : livePriceWad;
+            uint40 regUpdatedAt = cfg.primaryAggregator == address(0) ? cfg.lastRegularCloseAt : updatedAt;
+
+            if (regPriceWad == 0 || regUpdatedAt == 0) {
                 snap.state = SessionState.ORACLE_STALE;
-            } else if (cfg.statusOverride == StreamStatusOverride.USE_CALENDAR && updatedAt < todayOpenUtc) {
-                // If yearly holiday bitmap IS configured, today is a known open trading day -> >45m delay is ORACLE_STALE!
-                // Fallback to CLOSED only when yearly holiday bitmap was left unconfigured (fixes R2-H02).
+            } else if (cfg.statusOverride == StreamStatusOverride.USE_CALENDAR && regUpdatedAt < todayOpenUtc) {
+                // Today's reopen print has NOT landed yet -> keep nextReopenTimestamp pinned to todayOpenUtc (CRITICAL-01 / H-01)
+                snap.nextReopenTimestamp = todayOpenUtc;
                 if (block.timestamp > uint256(todayOpenUtc) + MAX_REOPEN_AWAIT_WINDOW) {
                     snap.state = curYearConfigured ? SessionState.ORACLE_STALE : SessionState.CLOSED;
                 } else {
                     snap.state = SessionState.REOPEN_AWAITING_FEED;
                 }
-            } else if (policy.maxOracleHeartbeat > 0 && block.timestamp > updatedAt + policy.maxOracleHeartbeat) {
+            } else if (policy.maxOracleHeartbeat > 0 && block.timestamp > regUpdatedAt + policy.maxOracleHeartbeat) {
                 snap.state = SessionState.ORACLE_STALE;
             } else {
-                snap.closePriceWad = livePriceWad;
-                uint40 anchorReopen = cfg.lastTrackedOpenUtc == todayOpenUtc ? cfg.firstReopenPrintAt : todayOpenUtc;
+                snap.closePriceWad = regPriceWad;
+                snap.lastRegularCloseAt = regUpdatedAt;
+                uint40 anchorReopen = cfg.lastTrackedOpenUtc == todayOpenUtc ? cfg.firstReopenPrintAt : regUpdatedAt;
                 if (anchorReopen < todayOpenUtc) anchorReopen = todayOpenUtc;
                 snap.reopenAnchorTimestamp = anchorReopen;
 
@@ -302,10 +273,16 @@ contract SessionOracleAdapter is ISessionTypes {
             snap.state = SessionState.CLOSED;
         }
 
-        // 2. One-Way High-Depth Cross-Chain Auxiliary Witness Adjustment
+        // Fail closed to ORACLE_STALE if closePriceWad was never initialized (fixes M-02)
+        if (snap.closePriceWad == 0 && snap.state != SessionState.CORPORATE_PAUSED) {
+            snap.state = SessionState.ORACLE_STALE;
+        }
+
+        // 2. One-Way High-Depth Cross-Chain Witness (evaluated ONLY on standalone pools where sectorId == bytes32(0) — fixes I-02)
         snap.effectiveRefPriceWad = snap.closePriceWad;
         if (
-            (snap.state == SessionState.CLOSED || snap.state == SessionState.EXTENDED_HOURS)
+            policy.sectorId == bytes32(0)
+                && (snap.state == SessionState.CLOSED || snap.state == SessionState.EXTENDED_HOURS)
                 && localSpotPriceWad > snap.closePriceWad && policy.minWitnessLiquidityUsd > 0
         ) {
             CrossChainWitness memory wit = crossChainWitnesses[poolId];
@@ -321,27 +298,19 @@ contract SessionOracleAdapter is ISessionTypes {
         }
     }
 
-    function _classifyNow()
+    function _classifyTimestamp(uint256 ts)
         internal
         view
-        returns (NYSECalendar.CalendarWindow win, uint40 todayOpenUtc, uint40 nextOpenUtc)
+        returns (NYSECalendar.CalendarWindow win, uint40 dayOpenUtc, uint40 nextOpenUtc, bool yearConfigured)
     {
-        (win, todayOpenUtc, nextOpenUtc,) = _classifyNowWithConfig();
-    }
-
-    function _classifyNowWithConfig()
-        internal
-        view
-        returns (NYSECalendar.CalendarWindow win, uint40 todayOpenUtc, uint40 nextOpenUtc, bool curYearConfigured)
-    {
-        uint256 offset = NYSECalendar.easternOffsetSeconds(block.timestamp);
-        (uint256 etYear,,) = NYSECalendar.daysToDate((block.timestamp - offset) / 86_400);
+        uint256 offset = NYSECalendar.easternOffsetSeconds(ts);
+        (uint256 etYear,,) = NYSECalendar.daysToDate((ts - offset) / 86_400);
         NYSECalendar.YearBitmaps memory curBm = yearlyBitmaps[etYear];
-        curYearConfigured = curBm.configured;
-        (win, todayOpenUtc, nextOpenUtc) =
-            NYSECalendar.classifyTimestamp(block.timestamp, curBm, yearlyBitmaps[etYear + 1]);
+        yearConfigured = curBm.configured;
+        (win, dayOpenUtc, nextOpenUtc) = NYSECalendar.classifyTimestamp(ts, curBm, yearlyBitmaps[etYear + 1]);
     }
 
+    /// @dev Trapped external AggregatorV3 reader (never bricks on upstream reverts — fixes L-04)
     function _readPrimaryPrice(AssetFeedConfig memory cfg)
         internal
         view
@@ -349,15 +318,27 @@ contract SessionOracleAdapter is ISessionTypes {
     {
         if (cfg.primaryAggregator != address(0)) {
             IAggregatorV3 agg = IAggregatorV3(cfg.primaryAggregator);
-            (uint80 roundId, int256 answer,, uint256 aggUpdatedAt, uint80 answeredInRound) = agg.latestRoundData();
-            if (answer <= 0 || aggUpdatedAt == 0 || answeredInRound < roundId) {
+            uint8 dec;
+            try agg.decimals() returns (uint8 d) {
+                dec = d;
+            } catch {
                 return (0, 0);
             }
-            uint8 dec = agg.decimals();
-            uint256 raw = uint256(answer);
-            priceWad = dec == 18 ? raw : (dec < 18 ? raw * (10 ** (18 - dec)) : raw / (10 ** (dec - 18)));
-            updatedAt = uint40(aggUpdatedAt);
-            return (priceWad, updatedAt);
+            if (dec > 36) return (0, 0);
+
+            try agg.latestRoundData() returns (
+                uint80 roundId, int256 answer, uint256, uint256 aggUpdatedAt, uint80 answeredInRound
+            ) {
+                if (answer <= 0 || aggUpdatedAt == 0 || aggUpdatedAt > block.timestamp || answeredInRound < roundId) {
+                    return (0, 0);
+                }
+                uint256 raw = uint256(answer);
+                priceWad = dec == 18 ? raw : (dec < 18 ? raw * (10 ** (18 - dec)) : raw / (10 ** (dec - 18)));
+                updatedAt = uint40(aggUpdatedAt);
+                return (priceWad, updatedAt);
+            } catch {
+                return (0, 0);
+            }
         }
         return (cfg.manualPrimaryPriceWad, cfg.primaryUpdatedAt);
     }

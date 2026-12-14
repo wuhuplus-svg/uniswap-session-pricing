@@ -1,68 +1,24 @@
-# Uniswap Foundation Open Grant, Security Fund (UFSF) & DAO RFP Proposal (V2.1 Audited)
+# Security Audit & Ecosystem Proposal — Zero-Custody Session-Aware Continuous Peer-Correlation Hook (`#26297` V3.1)
 
-## 1. Project Overview
+## Executive Overview
 
-- **Project Title**: Open Session-Aware Pricing & Contingent Escrow Standard for Uniswap v4 RWA Pools
-- **Applicant / Lead Maintainer**: `wuhuplus-svg`
+- **Project**: `Uniswap v4 Session-Aware Continuous Peer-Correlation Pricing Hook & RWA Lending Oracle (V3.1)`
 - **Open-Source Reference Repository (MIT)**: https://github.com/wuhuplus-svg/uniswap-session-pricing
-- **Live Robinhood Chain Testnet (`46630`) Deployment**:
-  - `SessionAwarePricingHook`: `0xd7C3acB24fAf5da6113A108e12820E166B055Ac4` (connected to canonical Uniswap v4 `PoolManager` `0x8366a39CC670B4001A1121B8F6A443A643e40951`)
-  - `EscrowSettlementVault`: `0x4dAE6E797c1CF663618c46052623863baFd23994` (`14,758.39 tUSDG` escrowed in live Sunday weekend swap Tx `0xe87325a5781b6c1d987f0222af175a7f6594543239561f7da6e207685ef8c8cd`)
-  - `SessionOracleAdapter`: `0x6EdC5621593ba24A873ec288900C1EaeB203F972`
-  - `TimelockedPolicyRegistry`: `0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D`
-  - `SessionLendingOracle`: `0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e`
-- **Target Ecosystem**: Uniswap v4 on Robinhood Chain (`4663` Mainnet / `46630` Testnet), Arbitrum Orbit RWA Chains, Unichain, and Base
-- **Governance Context**: Direct technical resolution and standardization of [Uniswap Governance Forum #26297](https://gov.uniswap.org/t/26297) following Proposal #99 (*Protocol Fee Expansion: Robinhood Chain*, >\$1B cumulative swap volume, >99% stock-token DeFi routing share).
-- **Funding Tracks Targeted**:
-  1. **Uniswap Foundation Open Grants** (Reference Engineering, Calibration Pipeline & Wallet SDK)
-  2. **Uniswap Foundation Security Fund (UFSF)** (100% Smart Contract Security Audit Subsidy for v4 `ReturnDelta` Hook & Escrow Vault)
-  3. **Uniswap Council (UC) RWA Liquidity Tendering / RFP Standard** (Eligibility baseline for DAO-incentivized tokenized equity pools)
+- **Architecture**: **100% Zero-Custody / Atomic Finality** (`afterSwapReturnDelta = false`, zero seller proceeds withheld, zero LP withdrawal lockups, `0x15C0` zero-custody hook permissions: `afterInitialize | afterAddLiquidity | afterRemoveLiquidity | beforeSwap | afterSwap`).
+- **Live Robinhood Chain Testnet (`46630`) V3.1 Deployment** (Canonical Uniswap v4 `PoolManager` `0x8366a39CC670B4001A1121B8F6A443A643e40951`):
+  - `SessionAwarePricingHook`: `0x74F38d293ceA8f5C41Ef0157BD2Fb974a0ff95c0`
+  - `SectorCorrelationRegistry`: `0xFafF1E212Ff537cfdBA50b39C204e48000d0aBEd`
+  - `SessionOracleAdapter`: `0x9E32b8c63fE4f54F506704243a851EF3a65917b1`
+  - `TimelockedPolicyRegistry`: `0xF28680Cd17Bd20b7eF50977E1e1e7313021ADbd1`
+  - `SessionLendingOracle`: `0x01f099358fE1CBe1453e37d2c13b33ADca3A3322`
+  - Live Off-Hours `tNBIS / tUSDG` Peer-Correlation Swap Tx: `0xa73449e46171998a7d64e2eb482c9dc6ba091a565bcbe7b3871309f2e27e9bee`
+- **Target Deployment**: Robinhood Chain (`46630` / Mainnet), Arbitrum Orbit RWA venues, Unichain (`1301` / `130`), and Morpho / Aave RWA collateral markets.
 
----
+## Core Security Scope (`contracts/src/`)
 
-## 2. Problem Statement & Why Existing Approaches Fail
-
-Tokenized equities trade `24/7` on Uniswap v4, whereas reference equity exchanges (NYSE/Nasdaq) close for **`65.5 hours`** every standard weekend (Friday `16:00 ET` $\rightarrow$ Monday `09:30 ET`), **`89.5 hours`** on 3-day holiday weekends, and **`41.5 hours`** on mid-week federal holidays:
-- **Squeeze & Retail Wipeout Risk**: Demonstrated by the BONER/HIMS weekend squeeze (`$28.84` Friday NYSE close $\rightarrow$ `$132.64` on-chain peak).
-- **Lending Exploit & False Liquidation Risk**: Manipulators can pump spot without selling to borrow stablecoins against inflated collateral, while stale Friday prints (`~0.5%` NVDA reopen gap) risk wrongful liquidations.
-- **Why Router Wrappers & Brute-Force Hard Price Caps Fail**:
-  1. External `GuardedSwapRouter` wrappers are trivially bypassed via direct `PoolManager.swap()` or `UniversalRouter` calls.
-  2. Brute-force hard price collars (`revert` outside `±X%`) cause total liquidity blackouts during genuine weekend macro news.
-  3. Timelocks shorter than `90 hours` (or ungoverned venue parameters) permit mid-weekend silent parameter relaxation before Monday `09:30 ET` reopen.
-
----
-
-## 3. Technical Innovation (Audited V2.1 Reference Suite)
-
-1. **Pool-Native Non-Bypassable v4 Hook (`SessionAwarePricingHook.sol`)**:
-   - Continuous `24/7` price discovery via bidirectional (`±safeBand`) post-impact deviation + pool-isolated virtual inventory (`L / sqrtP`) surge LP fees (`OVERRIDE_FEE_FLAG`), paired with an upward (`+safeBand`) opt-in retail soft guardrail and EIP-1153 transient-storage oversell-split enforcement.
-   - Native **`afterSwapReturnDelta` Contingent Seller Excess Escrow**: Freezes `75%–80%` of unverified off-hours net post-fee seller windfalls above `safeCeiling` until Monday's latched `09:30 ET` NYSE open print.
-2. **Dual-Bound Zero-Insolvency 16-Bracket Vault (`EscrowSettlementVault.sol`)**:
-   - `O(16)` constant-gas settlement anchored to immutable `anchorClosePriceWad` with anti-JIT `poolManager.donate()` LP recovery (`65%+`) and locked-share buyer regressive relief (`35%`, immune to Sybil token cycling and flash-loan claim bypasses, with voluntary early stock withdrawal).
-3. **Year-Bound Clock & One-Way High-Depth Witness (`SessionOracleAdapter.sol` & `NYSECalendar.sol`)**:
-   - Multi-year US Eastern DST + NYSE holiday/early-close bitmaps, persistent `09:30 ET` reopen print latching, Reopen Fresh-Print Gate, and one-way high-TVL (`>= $5M`) cross-chain TWAP verification.
-4. **Dual-Ticker Lending Isolation (`SessionLendingOracle.sol`)**:
-   - Isolates collateral valuation from weekend DEX spot bubbles while capping off-hours liquidation grace (`<= 3%`, `<= 95%` LTV ceiling) so underwater `24/7` crypto collateral crashes remain safely liquidatable.
-5. **96-Hour Timelocked Governance & ERC-7751 Wallet SDK**:
-   - `TimelockedPolicyRegistry` (`>= 96h` delay + Regular-Open execution gate + one-way guardian ratchet with public `isEmergencyOverride` bit) and zero-dependency TypeScript ERC-7751 `WrappedError` decoder SDK.
-
----
-
-## 4. Milestones, Deliverables & Budget Request
-
-| Milestone | Scope & Verifiable Deliverables | Timeline | Requested UF Grant |
-|---|---|---|---:|
-| **M1: Core v4.1 Standard, 2,004-Closure Calibrator & SDK** *(Completed)* | Full Solidity v4 contracts (`10/10` adversarial & multi-decimal Foundry tests), 12-asset 3-year empirical calibrator (`2,004` closures), ERC-7751 Wallet SDK (`3/3` tests), Robinhood Testnet (`46630`) deployment & RFC. | Week 1–2 | \$25,000 |
-| **M2: External Audit (via UFSF) & Stream Connectors** | Production connectors for Chainlink Data Streams (`marketStatus`) & Pyth Equities; formal third-party audit of `afterSwapReturnDelta` escrow & `donate()` invariants. | Week 3–6 | \$30,000 *(+ UFSF Audit Subsidy)* |
-| **M3: Robinhood Chain Mainnet (`4663`) Pilot & Wallet Rollout** | Mainnet deployment across top RWA equity pairs (`NVDA`, `TSLA`, `SPY`, `AAPL`, `HIMS`); SDK integration for GemWallet, Uniswap Interface & Morpho/Aave curators; live monitoring dashboard. | Week 7–10 | \$30,000 |
-| **Total** | **End-to-End Open Public Good Standard for Uniswap v4 RWA Markets** | **10 Weeks** | **\$85,000 + UFSF Audit** |
-
----
-
-## 5. Proposed DAO RFP Acceptance Criteria (For RWA Incentive Pools)
-
-1. **Pool-Level Enforcement**: Deployed as a `PoolKey.hooks` contract (not a bypassable router).
-2. **24/7 Liquidity Continuity**: Must preserve continuous price discovery when informed traders opt in or verified deep witnesses (`TVL >= $5M`) confirm global moves.
-3. **ERC-7751 Wallet Decode Compliance**: Must emit typed `SituationCode`, `isEmergencyOverride`, saturated `uint128` price bounds, and `resumeTimestamp`.
-4. **Timelock >= 96 Hours + Regular-Session Relaxation Gate**: Parameter relaxations must exceed both `65.5h` standard weekends and `89.5h` 3-day holiday weekends and execute only during active regular sessions.
-5. **Public Empirical Calibration**: Parameters must publish historical exceedance rates across `>= 150` multi-day closure observations per asset tier.
+1. `ContinuousCurveMath.sol` & `SessionPriceMath.sol` — Full-`uint256` signed WAD `lnWad`, `expWad`, `softplusWad`, `sigmoidWad`, `tanhSqWad`, spot-invariant active virtual TVL (`2 * L * sqrt(P_close)`), and multi-tick `TickBitmap` + `SwapMath` post-swap simulation.
+2. `SectorCorrelationRegistry.sol` — 8-asset packed cross-block EMA (`dt == 0` flash-loan immunity, instant withdrawal depth ratchet), US-exchange 30-day ADV $\times$ spot-invariant TVL shrinkage, ADV-weighted `2x2` Woodbury-Kalman conditional return solver, and 96h timelocked basket updates.
+3. `SessionAwarePricingHook.sol` — Zero-custody Uniswap v4 `beforeSwap` 2-pass dynamic LP fee override, `afterAddLiquidity` / `afterRemoveLiquidity` / `afterSwap` EMA checkpoint synchronization, LVR Dutch-auction `REOPEN_DECAY`, and optional 64-byte ERC-7751 wallet max-fee guardrail.
+4. `SessionOracleAdapter.sol` & `NYSECalendar.sol` — Multi-year US Eastern DST + holiday bitmaps, midnight/half-day `AggregatorV3` regular-close latching, `09:30 ET` reopen print gate, and one-way high-depth cross-chain witness.
+5. `SessionLendingOracle.sol` — Self-pump-immune (`excludeSelf`) peer-isolated RWA collateral valuation, `REOPEN_AWAITING_FEED` stale-borrow freeze, and `min(peerFair, regularClose)` 95%-capped liquidation grace guard.
+6. `TimelockedPolicyRegistry.sol` — 96h governance timelock, complete 13-condition regular-open relaxation gate, immutable post-init wiring, and one-way guardian safety ratchet.

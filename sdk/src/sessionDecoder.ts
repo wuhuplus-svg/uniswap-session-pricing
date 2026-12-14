@@ -1,51 +1,35 @@
 /**
- * Uniswap #26297 Session-Aware Pricing Standard — Wallet & Aggregator SDK (Audited V2.1)
+ * Uniswap #26297 Session-Aware Pricing Standard — Wallet & Aggregator SDK (Audited Zero-Custody V3.1)
  *
- * Security & Precision Hardening (Remediates XL-M03, XL-L01, XL-L02, XL-L03, XL-I01):
- *  - Strict hex validation & `bigint` dynamic-bytes bounds verification on ERC-7751 `WrappedError` (never throws on malformed RPC data).
- *  - Exact `BigInt` fixed-point WAD formatting (`uint128` bit-masked, `<+0.01%` micro-overage display, clean sign formatting).
- *  - Safe `uint40` timestamp masking & `Invalid Date` protection.
- *  - Strict 40-hex-char EVM address validation on 96-byte `SwapHookData(address,bool,bool)` encoding.
- *  - Full 16-bracket seller settlement & locked-buyer regressive relief preview with `lpFeePips` deduction.
+ * Features:
+ *  - Zero-custody ERC-7751 `WrappedError` -> `SessionPolicyBlocked(uint8,bool,uint128,uint128,uint40)` decoder
+ *    with strict hex & dynamic-bytes bounds verification (never throws on malformed RPC data).
+ *  - Exact `BigInt` fixed-point WAD USD formatting (`uint128` bit-masked, `<+0.01%` / `<-0.01%` micro-delta display).
+ *  - 64-byte opt-in `SwapHookData(bool enforceMaxFeeGuard, uint24 maxAcceptableFeePips)` encoder.
+ *  - Client-side 2-Factor Woodbury-Kalman US-Exchange 30d ADV x On-Chain Depth peer return predictor (`predictPeerReturn2x2`)
+ *    and C-infinity Softplus path-integrated Sigmoid continuous LP fee simulator (`previewContinuousPathFee`)
+ *    with exact 0-pip parity against `ContinuousCurveMath.sol`.
  */
 
 export const SituationCode = {
   NONE: 0,
-  OFF_HOURS_SOFT_GUARD_CONFIRM: 1,
+  OFF_HOURS_MAX_FEE_EXCEEDED: 1,
   REOPEN_AWAITING_FIRST_PRINT: 2,
   ORACLE_FEED_STALE: 3,
   CORPORATE_ACTION_HALT: 4,
-  EXACT_OUTPUT_IN_ESCROW_ZONE: 5,
-  LENDING_EQUITY_LEG_FROZEN: 6,
-  OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED: 7,
-  CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED: 8,
-  SAME_BLOCK_JIT_LIQUIDITY_BLOCKED: 9,
+  LENDING_EQUITY_LEG_FROZEN: 5,
 } as const;
 
 export type SituationCodeValue = (typeof SituationCode)[keyof typeof SituationCode];
 
 export const SITUATION_NAMES: Record<number, string> = {
   0: "NONE",
-  1: "OFF_HOURS_SOFT_GUARD_CONFIRM",
+  1: "OFF_HOURS_MAX_FEE_EXCEEDED",
   2: "REOPEN_AWAITING_FIRST_PRINT",
   3: "ORACLE_FEED_STALE",
   4: "CORPORATE_ACTION_HALT",
-  5: "EXACT_OUTPUT_IN_ESCROW_ZONE",
-  6: "LENDING_EQUITY_LEG_FROZEN",
-  7: "OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED",
-  8: "CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED",
-  9: "SAME_BLOCK_JIT_LIQUIDITY_BLOCKED",
+  5: "LENDING_EQUITY_LEG_FROZEN",
 };
-
-export const VAULT_16_BRACKETS_UPPER_OFFSET_BPS = [
-  500, 1000, 1500, 2500, 4000, 6000, 8000, 10000,
-  13000, 16000, 20000, 25000, 30000, 40000, 60000, 250000,
-] as const;
-
-export const REGRESSIVE_BUYER_RECOVERY_BPS = [
-  5000, 4800, 4500, 4200, 3800, 3500, 3300, 3000,
-  2800, 2600, 2400, 2200, 2000, 1800, 1600, 1500,
-] as const;
 
 const RC = [
   0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
@@ -61,6 +45,7 @@ const MASK64 = 0xffffffffffffffffn;
 const MASK128 = (1n << 128n) - 1n;
 const MASK40 = 0xffffffffffn;
 const WAD = 10n ** 18n;
+const MAX_V4_FEE_PIPS = 999_900;
 
 function rotl64(x: bigint, n: number): bigint {
   return ((x << BigInt(n)) | (x >> BigInt(64 - n))) & MASK64;
@@ -152,8 +137,7 @@ export interface DecodedSessionBlock {
   premiumFormatted: string;
   resumeTimestamp: number;
   resumeFormattedET: string;
-  canRetryWithOptIn: boolean;
-  requiresExplicitBeneficiary: boolean;
+  canRetryWithoutFeeCap: boolean;
   messageEn: string;
   messageZh: string;
 }
@@ -167,9 +151,6 @@ function readWord(bodyHex: string, byteOffset: number): bigint {
   return slice.length === 64 ? BigInt("0x" + slice) : 0n;
 }
 
-/**
- * Exact BigInt fixed-point WAD -> USD string formatter (zero IEEE-754 float precision loss).
- */
 export function formatWadUsd(wad: bigint): string {
   const whole = wad / WAD;
   const frac4 = ((wad % WAD) * 10000n + WAD / 2n) / WAD;
@@ -193,6 +174,9 @@ export function formatPremiumFromWad(currentWad: bigint, boundWad: bigint): {
   const bps = (diff * 10000n) / boundWad;
   if (diff > 0n && bps === 0n) {
     return { bps: 1n, formatted: "<+0.01%" };
+  }
+  if (diff < 0n && bps === 0n) {
+    return { bps: -1n, formatted: "<-0.01%" };
   }
   const sign = diff > 0n ? "+" : diff < 0n ? "-" : "";
   const absBps = bps < 0n ? -bps : bps;
@@ -226,10 +210,6 @@ export function formatEasternResumeTime(unixSeconds: number): string {
   }
 }
 
-/**
- * Safely unwraps up to 4 nested layers of Uniswap v4 ERC-7751 `WrappedError(address,bytes4,bytes,bytes)`
- * and decodes `SessionPolicyBlocked(uint8,bool,uint128,uint128,uint40)`. Never throws on malformed input.
- */
 export function decodeSessionRevert(revertHex: string): DecodedSessionBlock | null {
   if (typeof revertHex !== "string") return null;
   let clean = strip0x(revertHex.trim()).toLowerCase();
@@ -252,7 +232,6 @@ export function decodeSessionRevert(revertHex: string): DecodedSessionBlock | nu
     if (!/^0{24}[0-9a-f]{40}$/.test(addrWord)) return null;
 
     const reasonOffsetBig = readWord(argsHex, 64);
-    // Static head of `(address, bytes4, bytes, bytes)` is 4 * 32 = 128 bytes
     if (reasonOffsetBig < 128n || reasonOffsetBig > BigInt(argsHex.length / 2 - 32)) {
       return null;
     }
@@ -292,9 +271,7 @@ export function decodeSessionRevert(revertHex: string): DecodedSessionBlock | nu
   const prem = formatPremiumFromWad(currentPriceWad, boundPriceWad);
   const resumeFormattedET = formatEasternResumeTime(resumeTimestamp);
   const situationName = SITUATION_NAMES[situationCode] ?? `UNKNOWN_${situationCode}`;
-  const canRetryWithOptIn = situationCode === SituationCode.OFF_HOURS_SOFT_GUARD_CONFIRM;
-  const requiresExplicitBeneficiary =
-    situationCode === SituationCode.OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED;
+  const canRetryWithoutFeeCap = situationCode === SituationCode.OFF_HOURS_MAX_FEE_EXCEEDED;
 
   const govTagEn = isEmergencyOverride ? " [Emergency Risk Ratchet Active]" : "";
   const govTagZh = isEmergencyOverride ? "【紧急风控收紧状态】" : "";
@@ -303,41 +280,25 @@ export function decodeSessionRevert(revertHex: string): DecodedSessionBlock | nu
   let messageZh = "";
 
   switch (situationCode) {
-    case SituationCode.OFF_HOURS_SOFT_GUARD_CONFIRM:
-      messageEn = `U.S. stock market closed.${govTagEn} On-chain price ($${currentPriceFormattedUsd}) exceeds the safe off-hours threshold ($${boundPriceFormattedUsd}, ${prem.formatted}). Confirm off-hours premium to trade now, or wait until reopen (${resumeFormattedET}).`;
-      messageZh = `美股当前休市${govTagZh}：链上价格（$${currentPriceFormattedUsd}）已超出休市免冻安全线（$${boundPriceFormattedUsd}，溢价 ${prem.formatted}）。如确认接受休市高溢价与波动风险可勾选确认继续，或等待开盘恢复（${resumeFormattedET}）。`;
+    case SituationCode.OFF_HOURS_MAX_FEE_EXCEEDED:
+      messageEn = `Dynamic LP fee cap exceeded.${govTagEn} Post-swap price ($${currentPriceFormattedUsd}) deviates from predicted fair value ($${boundPriceFormattedUsd}, ${prem.formatted}), pushing the continuous LP fee above your wallet's max-fee limit. Raise maxAcceptableFeePips (or pass empty hookData) to execute immediately with zero escrow, or wait until ${resumeFormattedET}.`;
+      messageZh = `动态 LP 费率超过钱包保护上限${govTagZh}：交易后价格（$${currentPriceFormattedUsd}）偏离预测公允价（$${boundPriceFormattedUsd}，偏离 ${prem.formatted}）。可调高费率上限（或传空 hookData）立即当场成交（零资金冻结），或等待 ${resumeFormattedET}。`;
       break;
     case SituationCode.REOPEN_AWAITING_FIRST_PRINT:
-      messageEn = `Market reopen window reached (${resumeFormattedET}). Swaps are paused briefly awaiting the first verified live NYSE/Nasdaq print to protect LPs from stale-price sniping.`;
+      messageEn = `Market reopen window reached (${resumeFormattedET}). Swaps and borrows are paused briefly awaiting the first verified live NYSE/Nasdaq print.`;
       messageZh = `已到达美股开盘时间窗口（${resumeFormattedET}），正在等待纽交所/纳斯达克首笔真实成交价上链锚定，预计数秒后自动恢复。`;
       break;
     case SituationCode.ORACLE_FEED_STALE:
-      messageEn = `Reference equity oracle feed is stale during active market hours.${govTagEn} Trading paused for safety (${resumeFormattedET}).`;
-      messageZh = `交易时段底层股票预言机心跳超时${govTagZh}，为防止故障报价受损已临时暂停交易（${resumeFormattedET}）。`;
+      messageEn = `Reference equity oracle feed is stale or uninitialized.${govTagEn} Operation paused for safety (${resumeFormattedET}).`;
+      messageZh = `底层股票预言机心跳超时或未初始化${govTagZh}，已临时暂停操作（${resumeFormattedET}）。`;
       break;
     case SituationCode.CORPORATE_ACTION_HALT:
       messageEn = `Asset trading temporarily halted due to exchange LULD / corporate action or guardian circuit breaker.${govTagEn} Status: ${resumeFormattedET}.`;
-      messageZh = `该股票代币因交易所停牌、拆合股公司行动或风控熔断暂停交易${govTagZh}（恢复时间：${resumeFormattedET}）。`;
-      break;
-    case SituationCode.EXACT_OUTPUT_IN_ESCROW_ZONE:
-      messageEn = `Trading in the off-hours escrow/protection zone requires an Exact-Input swap until ${resumeFormattedET}.`;
-      messageZh = `休市超额溢价区间交易请切换为“固定输入数量（Exact Input）”模式，以便执行托管或保护锁仓（${resumeFormattedET}）。`;
+      messageZh = `该股票代币因交易所停牌、公司行动或风控熔断暂停操作${govTagZh}（状态：${resumeFormattedET}）。`;
       break;
     case SituationCode.LENDING_EQUITY_LEG_FROZEN:
       messageEn = `Liquidation paused while underlying equity market is closed until ${resumeFormattedET}.`;
       messageZh = `底层美股休市期间冻结单一股票腿微小误差清算，将于 ${resumeFormattedET} 恢复。`;
-      break;
-    case SituationCode.OFF_HOURS_ESCROW_BENEFICIARY_REQUIRED:
-      messageEn = `Off-hours escrow or buyer protection requires an explicit wallet beneficiary address in SwapHookData so proceeds are never trapped in a router.`;
-      messageZh = `休市超额卖出托管或买方锁仓保护需在 SwapHookData 中填入真实收款钱包地址，防止托管凭证落入公共路由合约。`;
-      break;
-    case SituationCode.CROSS_THRESHOLD_OVERSELL_SPLIT_REQUIRED:
-      messageEn = `Single sell order spans from above to below the off-hours safe ceiling ($${boundPriceFormattedUsd}). Set sqrtPriceLimitX96 at $${boundPriceFormattedUsd} or split into two swaps.`;
-      messageZh = `单笔卖单从休市免冻线（$${boundPriceFormattedUsd}）上方直接砸穿至下方，请将价格下限设在 $${boundPriceFormattedUsd} 或拆分为两笔交易。`;
-      break;
-    case SituationCode.SAME_BLOCK_JIT_LIQUIDITY_BLOCKED:
-      messageEn = `Same-block JIT liquidity add/remove or LP reserve flush is blocked to protect passive LPs.`;
-      messageZh = `禁止同一区块内闪电增减流动性（JIT LP）或抢跑提取捐赠储备金，以保护真实做市商收益。`;
       break;
     default:
       messageEn = `Session policy restriction active (${resumeFormattedET}).`;
@@ -360,142 +321,199 @@ export function decodeSessionRevert(revertHex: string): DecodedSessionBlock | nu
     premiumFormatted: prem.formatted,
     resumeTimestamp,
     resumeFormattedET,
-    canRetryWithOptIn,
-    requiresExplicitBeneficiary,
+    canRetryWithoutFeeCap,
     messageEn,
     messageZh,
   };
 }
 
-/**
- * Encodes `SwapHookData(address beneficiary, bool confirmOffHoursPremium, bool lockForBuyerProtection)` (96 bytes ABI).
- * Note: `beneficiary` must be a non-zero wallet/vault address distinct from the immediate `PoolManager.swap` caller
- * (`sender` / Router / `IUnlockCallback` contract) so escrow receipts never get trapped in a stateless router.
- */
 export function encodeSwapHookData(params: {
-  beneficiary: string;
-  confirmOffHoursPremium: boolean;
-  lockForBuyerProtection?: boolean;
+  enforceMaxFeeGuard: boolean;
+  maxAcceptableFeePips: number;
 }): string {
-  if (typeof params.beneficiary !== "string") {
-    throw new Error("Beneficiary must be a hex address string");
-  }
-  const addrClean = strip0x(params.beneficiary.trim()).toLowerCase();
-  if (!/^[0-9a-f]{40}$/.test(addrClean) || /^0{40}$/.test(addrClean)) {
-    throw new Error(`Invalid non-zero EVM hex address: ${params.beneficiary}`);
-  }
-  const word0 = addrClean.padStart(64, "0");
-  const word1 = (params.confirmOffHoursPremium ? "1" : "0").padStart(64, "0");
-  const word2 = (params.lockForBuyerProtection ? "1" : "0").padStart(64, "0");
-  return "0x" + word0 + word1 + word2;
-}
-
-/**
- * Previews immediate cash, escrowed proceeds, and expected Monday 16-bracket unlock/slash for an off-hours seller.
- */
-export function previewSellerOffHoursExit(params: {
-  sharesSold: number;
-  executionPriceUsd: number;
-  safeCeilingUsd: number;
-  sellerEscrowRatioBps: number;
-  lpFeePips?: number;
-  expectedReopenPriceUsd?: number;
-}) {
   if (
-    params.sharesSold <= 0 ||
-    params.executionPriceUsd <= 0 ||
-    params.safeCeilingUsd <= 0 ||
-    params.sellerEscrowRatioBps < 0 ||
-    params.sellerEscrowRatioBps > 10_000
+    !Number.isInteger(params.maxAcceptableFeePips) ||
+    params.maxAcceptableFeePips < 0 ||
+    params.maxAcceptableFeePips > 1_000_000
   ) {
-    throw new Error("Invalid seller preview parameters");
+    throw new Error(`Invalid maxAcceptableFeePips (must be integer 0..1000000): ${params.maxAcceptableFeePips}`);
   }
-  const feePips = params.lpFeePips ?? 0;
-  if (feePips < 0 || feePips > 1_000_000) {
-    throw new Error("Invalid lpFeePips");
-  }
+  const word0 = (params.enforceMaxFeeGuard ? "1" : "0").padStart(64, "0");
+  const word1 = BigInt(params.maxAcceptableFeePips).toString(16).padStart(64, "0");
+  return "0x" + word0 + word1;
+}
 
-  const grossCurveUsd = params.sharesSold * params.executionPriceUsd;
-  const lpFeeDeductedUsd = (grossCurveUsd * feePips) / 1_000_000;
-  const netPostFeeQuoteUsd = grossCurveUsd - lpFeeDeductedUsd;
-  const netExecPriceUsd = netPostFeeQuoteUsd / params.sharesSold;
-
-  if (netExecPriceUsd <= params.safeCeilingUsd) {
-    return {
-      grossQuoteUsd: Number(grossCurveUsd.toFixed(4)),
-      lpFeeDeductedUsd: Number(lpFeeDeductedUsd.toFixed(4)),
-      netPostFeeQuoteUsd: Number(netPostFeeQuoteUsd.toFixed(4)),
-      immediateCashUsd: Number(netPostFeeQuoteUsd.toFixed(4)),
-      escrowedUntilReopenUsd: 0,
-      stabilizerBonusImmediateUsd: 0,
-      expectedMondayUnlockedUsd: 0,
-      expectedMondaySlashedUsd: 0,
-    };
-  }
-
-  const safePortionUsd = params.sharesSold * params.safeCeilingUsd;
-  const excessUsd = netPostFeeQuoteUsd - safePortionUsd;
-  const escrowedUntilReopenUsd = (excessUsd * params.sellerEscrowRatioBps) / 10_000;
-  const stabilizerBonusImmediateUsd = excessUsd - escrowedUntilReopenUsd;
-  const immediateCashUsd = safePortionUsd + stabilizerBonusImmediateUsd;
-
-  let expectedMondayUnlockedUsd = escrowedUntilReopenUsd;
-  let expectedMondaySlashedUsd = 0;
-  if (typeof params.expectedReopenPriceUsd === "number" && params.expectedReopenPriceUsd > 0) {
-    const reopen = params.expectedReopenPriceUsd;
-    if (reopen <= params.safeCeilingUsd) {
-      expectedMondayUnlockedUsd = 0;
-      expectedMondaySlashedUsd = escrowedUntilReopenUsd;
-    } else if (reopen < netExecPriceUsd) {
-      const verifiedFrac = (reopen - params.safeCeilingUsd) / (netExecPriceUsd - params.safeCeilingUsd);
-      expectedMondayUnlockedUsd = escrowedUntilReopenUsd * verifiedFrac;
-      expectedMondaySlashedUsd = escrowedUntilReopenUsd - expectedMondayUnlockedUsd;
-    }
-  }
-
-  return {
-    grossQuoteUsd: Number(grossCurveUsd.toFixed(4)),
-    lpFeeDeductedUsd: Number(lpFeeDeductedUsd.toFixed(4)),
-    netPostFeeQuoteUsd: Number(netPostFeeQuoteUsd.toFixed(4)),
-    immediateCashUsd: Number(immediateCashUsd.toFixed(4)),
-    escrowedUntilReopenUsd: Number(escrowedUntilReopenUsd.toFixed(4)),
-    stabilizerBonusImmediateUsd: Number(stabilizerBonusImmediateUsd.toFixed(4)),
-    expectedMondayUnlockedUsd: Number(expectedMondayUnlockedUsd.toFixed(4)),
-    expectedMondaySlashedUsd: Number(expectedMondaySlashedUsd.toFixed(4)),
-  };
+export interface PeerMemberSpec {
+  advWeight: number;          // u_j in (0, 1]
+  factor1Loading: number;     // b_{j,1} > 0
+  factor2Loading: number;     // b_{j,2}
+  totalVar: number;           // Sigma_{jj} > 0
+  idioVar: number;            // sigma_{id,j}^2 > 0
+  residScaleSigma: number;    // sigma_{scale,j} >= 0.001
+  effectiveDepthUsd: number;  // L_j >= 0
 }
 
 /**
- * Previews a locked-share buyer's 16-bracket regressive recovery cap for an off-hours purchase.
+ * Exact client-side mirror of `SectorCorrelationRegistry.evaluatePeerPrediction` (2x2 Woodbury-Kalman solver).
  */
-export function previewBuyerRegressiveProtection(params: {
-  sharesLocked: number;
-  executionPriceUsd: number;
-  anchorClosePriceUsd: number;
-  safeCeilingUsd: number;
-  expectedReopenPriceUsd: number;
-}) {
-  if (params.sharesLocked <= 0 || params.anchorClosePriceUsd <= 0 || params.executionPriceUsd <= params.safeCeilingUsd) {
-    return { bracketIndex: 0, regressiveRecoveryRateBps: 0, maxTargetReliefUsd: 0 };
+export function predictPeerReturn2x2(
+  members: PeerMemberSpec[],
+  returnsVec: number[],
+  targetIdx: number,
+  depthRefL0Usd = 1_000_000,
+  kappa = 0.12,
+  excludeSelf = false
+): number {
+  if (
+    !Array.isArray(members) ||
+    members.length === 0 ||
+    members.length > 8 ||
+    returnsVec.length !== members.length ||
+    !Number.isInteger(targetIdx) ||
+    targetIdx < 0 ||
+    targetIdx >= members.length ||
+    !Number.isFinite(depthRefL0Usd) ||
+    depthRefL0Usd <= 0 ||
+    !Number.isFinite(kappa) ||
+    kappa <= 0
+  ) {
+    throw new Error("Invalid peer prediction inputs");
   }
-  let topBracket = 0;
-  for (let b = 0; b < VAULT_16_BRACKETS_UPPER_OFFSET_BPS.length; b++) {
-    const loBps = b === 0 ? 0 : VAULT_16_BRACKETS_UPPER_OFFSET_BPS[b - 1];
-    const loUsd = params.anchorClosePriceUsd * (1 + loBps / 10_000);
-    if (params.executionPriceUsd > loUsd) {
-      topBracket = b;
-    } else {
-      break;
-    }
-  }
-  const rateBps = REGRESSIVE_BUYER_RECOVERY_BPS[topBracket];
-  const floorUsd = Math.max(params.safeCeilingUsd, params.expectedReopenPriceUsd);
-  const bubblePerShare = Math.max(0, params.executionPriceUsd - floorUsd);
-  const maxTargetReliefUsd = (params.sharesLocked * bubblePerShare * rateBps) / 10_000;
 
-  return {
-    bracketIndex: topBracket,
-    regressiveRecoveryRateBps: rateBps,
-    maxTargetReliefUsd: Number(maxTargetReliefUsd.toFixed(4)),
-  };
+  let m11 = 1;
+  let m12 = 0;
+  let m22 = 1;
+  let rhs1 = 0;
+  let rhs2 = 0;
+
+  for (let j = 0; j < members.length; j++) {
+    const mj = members[j];
+    const rRaw = returnsVec[j];
+    if (
+      !mj ||
+      !Number.isFinite(rRaw) ||
+      !Number.isFinite(mj.advWeight) ||
+      !Number.isFinite(mj.factor1Loading) ||
+      !Number.isFinite(mj.factor2Loading) ||
+      !Number.isFinite(mj.totalVar) ||
+      !Number.isFinite(mj.idioVar) ||
+      !Number.isFinite(mj.residScaleSigma) ||
+      !Number.isFinite(mj.effectiveDepthUsd) ||
+      mj.advWeight <= 0 ||
+      mj.factor1Loading <= 0 ||
+      mj.idioVar <= 0 ||
+      mj.totalVar < mj.idioVar ||
+      mj.residScaleSigma <= 0 ||
+      mj.effectiveDepthUsd < 0
+    ) {
+      throw new Error(`Invalid PeerMemberSpec or return at index ${j}`);
+    }
+    if (excludeSelf && j === targetIdx) continue;
+    if (mj.effectiveDepthUsd === 0) continue;
+
+    const wt = mj.advWeight * (mj.effectiveDepthUsd / (mj.effectiveDepthUsd + depthRefL0Usd));
+    if (wt <= 0) continue;
+    const denom = wt * mj.idioVar + kappa * mj.totalVar;
+    if (denom <= 0) continue;
+
+    m11 += (wt * mj.factor1Loading * mj.factor1Loading) / denom;
+    m12 += (wt * mj.factor1Loading * mj.factor2Loading) / denom;
+    m22 += (wt * mj.factor2Loading * mj.factor2Loading) / denom;
+
+    const rClamped = Math.max(-20, Math.min(20, rRaw));
+    rhs1 += (wt * mj.factor1Loading * rClamped) / denom;
+    rhs2 += (wt * mj.factor2Loading * rClamped) / denom;
+  }
+
+  const det = Math.max(1, m11 * m22 - m12 * m12);
+  const f1 = (m22 * rhs1 - m12 * rhs2) / det;
+  const f2 = (-m12 * rhs1 + m11 * rhs2) / det;
+  const mi = members[targetIdx];
+  return mi.factor1Loading * f1 + mi.factor2Loading * f2;
+}
+
+export interface ContinuousCurveParams {
+  minFeePips: number;            // e.g. 100 (1 bp)
+  normalFeePips: number;         // e.g. 500 (5 bps)
+  maxSurgeFeePips: number;       // e.g. 500000 (50.00%, <= 999900)
+  slopeK: number;                // e.g. 1.35 per sigma
+  sectorDriftGammaPips?: number; // e.g. 3500 (35 bps)
+  driftScale?: number;           // e.g. 0.20 (20%)
+}
+
+function softplus(w: number): number {
+  return Math.max(0, w) + Math.log1p(Math.exp(-Math.abs(w)));
+}
+
+/**
+ * Exact 0-pip client-side mirror of `ContinuousCurveMath.computeContinuousPathFeePips`.
+ */
+export function previewContinuousPathFee(
+  curve: ContinuousCurveParams,
+  uPre: number,
+  uPost: number,
+  peerOnlyHatReturn = 0
+): {
+  pathAvgFeePips: number;
+  endMarginalFeePips: number;
+  centerShiftW0: number;
+} {
+  if (
+    !Number.isFinite(curve.minFeePips) ||
+    !Number.isFinite(curve.normalFeePips) ||
+    !Number.isFinite(curve.maxSurgeFeePips) ||
+    !Number.isFinite(curve.slopeK) ||
+    !Number.isFinite(uPre) ||
+    !Number.isFinite(uPost) ||
+    !Number.isFinite(peerOnlyHatReturn) ||
+    curve.minFeePips <= 0 ||
+    curve.normalFeePips <= curve.minFeePips ||
+    curve.maxSurgeFeePips <= curve.normalFeePips ||
+    curve.maxSurgeFeePips > MAX_V4_FEE_PIPS ||
+    curve.slopeK <= 0
+  ) {
+    throw new Error("Invalid continuous curve parameters");
+  }
+
+  const w0 = Math.log(
+    (curve.maxSurgeFeePips - curve.normalFeePips) / (curve.normalFeePips - curve.minFeePips)
+  );
+  const uPreClamped = Math.max(-1000, Math.min(1000, uPre));
+  const uPostClamped = Math.max(-1000, Math.min(1000, uPost));
+
+  const wPre = curve.slopeK * uPreClamped - w0;
+  const wPost = curve.slopeK * uPostClamped - w0;
+  const dw = Math.abs(wPost - wPre);
+
+  let avgSig: number;
+  if (dw < 1e-4) {
+    const wMid = 0.5 * (wPre + wPost);
+    avgSig = 1 / (1 + Math.exp(-wMid));
+  } else {
+    avgSig = Math.min(1, Math.abs(softplus(wPost) - softplus(wPre)) / dw);
+  }
+  const endSig = 1 / (1 + Math.exp(-wPost));
+
+  const gamma = curve.sectorDriftGammaPips ?? 0;
+  const dScale = curve.driftScale ?? 0.2;
+  if (!Number.isFinite(gamma) || gamma < 0 || !Number.isFinite(dScale) || (gamma > 0 && dScale <= 0)) {
+    throw new Error("Invalid sector drift parameters");
+  }
+  const clampedHat = Math.max(-20, Math.min(20, peerOnlyHatReturn));
+  const driftPips =
+    gamma > 0 && dScale > 0 && clampedHat !== 0
+      ? Math.floor(gamma * Math.pow(Math.tanh(clampedHat / dScale), 2))
+      : 0;
+
+  const span = curve.maxSurgeFeePips - curve.minFeePips;
+  const pathAvgFeePips = Math.min(
+    MAX_V4_FEE_PIPS,
+    Math.max(curve.minFeePips, curve.minFeePips + Math.floor(span * avgSig + 0.5) + driftPips)
+  );
+  const endMarginalFeePips = Math.min(
+    MAX_V4_FEE_PIPS,
+    Math.max(curve.minFeePips, curve.minFeePips + Math.floor(span * endSig + 0.5) + driftPips)
+  );
+
+  return { pathAvgFeePips, endMarginalFeePips, centerShiftW0: w0 };
 }
