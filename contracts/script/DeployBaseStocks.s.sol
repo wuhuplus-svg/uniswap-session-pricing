@@ -97,43 +97,46 @@ contract DeployBaseStocks is Script, ISessionTypes {
             PoolId googlPid = _wireBaseB20Stock(registry, oracleAdapter, address(hook), B20_GOOGLC, NAV_GOOGLC, sectorId);
 
             SectorMemberParams[] memory members = new SectorMemberParams[](4);
+            // Strictly OOS-verified 1-Factor (`factor2LoadingWad = 0` prevents small-basket N<=4 contrast overfitting)
+            // calibrated on 250 NYSE/Nasdaq trading days with bootstrap L0 = $150,000 for Base's current B20 pool depth
             members[0] = SectorMemberParams({
                 poolId: intcPid,
-                advWeightWad: 0.0412e18,
-                factor1LoadingWad: 0.0265e18,
-                factor2LoadingWad: 0.0158e18,
-                totalVarWad: 0.001480e18,
-                idioVarWad: 0.000590e18,
-                residScaleSigmaWad: 0.0315e18
+                advWeightWad: 0.094358e18,
+                factor1LoadingWad: 0.021527e18,
+                factor2LoadingWad: 0,
+                totalVarWad: 0.0014710e18,
+                idioVarWad: 0.0010075e18,
+                residScaleSigmaWad: 0.034201e18
             });
             members[1] = SectorMemberParams({
                 poolId: nvdaPid,
-                advWeightWad: 0.5940e18,
-                factor1LoadingWad: 0.0400e18,
-                factor2LoadingWad: -0.0054e18,
-                totalVarWad: 0.001868e18,
-                idioVarWad: 0.000374e18,
-                residScaleSigmaWad: 0.0299e18
+                advWeightWad: 0.605865e18,
+                factor1LoadingWad: 0.041403e18,
+                factor2LoadingWad: 0,
+                totalVarWad: 0.0019006e18,
+                idioVarWad: 0.0003801e18,
+                residScaleSigmaWad: 0.030204e18
             });
             members[2] = SectorMemberParams({
                 poolId: msftPid,
-                advWeightWad: 0.1985e18,
-                factor1LoadingWad: 0.0145e18,
-                factor2LoadingWad: -0.0065e18,
-                totalVarWad: 0.000395e18,
-                idioVarWad: 0.000140e18,
-                residScaleSigmaWad: 0.0165e18
+                advWeightWad: 0.169640e18,
+                factor1LoadingWad: 0.005288e18,
+                factor2LoadingWad: 0,
+                totalVarWad: 0.0001566e18,
+                idioVarWad: 0.0001287e18,
+                residScaleSigmaWad: 0.011766e18
             });
             members[3] = SectorMemberParams({
                 poolId: googlPid,
-                advWeightWad: 0.1663e18,
-                factor1LoadingWad: 0.0162e18,
-                factor2LoadingWad: -0.0042e18,
-                totalVarWad: 0.000460e18,
-                idioVarWad: 0.000175e18,
-                residScaleSigmaWad: 0.0182e18
+                advWeightWad: 0.130137e18,
+                factor1LoadingWad: 0.007786e18,
+                factor2LoadingWad: 0,
+                totalVarWad: 0.0002405e18,
+                idioVarWad: 0.0001799e18,
+                residScaleSigmaWad: 0.014180e18
             });
-            sectorRegistry.initializeSector(sectorId, 1_000_000e18, 0.12e18, members);
+            uint128 baseDepthRefL0Wad = uint128(vm.envOr("BASE_DEPTH_REF_L0_WAD", uint256(150_000e18)));
+            sectorRegistry.initializeSector(sectorId, baseDepthRefL0Wad, 0.12e18, members);
         }
 
         if (coldAdmin != deployer) {
