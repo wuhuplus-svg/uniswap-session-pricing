@@ -1,7 +1,7 @@
 {
   "name": "@uniswap-session-pricing/wallet-sdk",
-  "version": "3.0.0",
-  "description": "Zero-custody ERC-7751 WrappedError decoder, 64-byte opt-in SwapHookData encoder, and Softplus-Sigmoid continuous peer-correlation LP fee simulator for Uniswap v4 Session-Aware Pricing Hooks (#26297 V3)",
+  "version": "3.1.0",
+  "description": "Zero-custody ERC-7751 WrappedError decoder, Base ERC-8021 Builder Code attribution encoder, Coinbase B20 stock feed catalog, and Softplus-Sigmoid continuous peer-correlation LP fee simulator for Uniswap v4 Session-Aware Pricing Hooks (#26297 V3.1)",
   "type": "module",
   "main": "./dist/sessionDecoder.mjs",
   "types": "./src/sessionDecoder.ts",

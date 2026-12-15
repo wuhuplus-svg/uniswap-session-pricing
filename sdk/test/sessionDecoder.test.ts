@@ -9,6 +9,12 @@ import {
   encodeSwapHookData,
   predictPeerReturn2x2,
   previewContinuousPathFee,
+  BASE_BUILDER_CODE,
+  BASE_COINBASE_B20_STOCKS,
+  BASE_V4_DEPLOYMENTS,
+  encodeErc8021DataSuffix,
+  decodeErc8021DataSuffix,
+  appendErc8021BuilderCode,
   type PeerMemberSpec,
 } from "../src/sessionDecoder.ts";
 
@@ -231,5 +237,54 @@ describe("Uniswap v4 Session-Aware Continuous Peer-Fee SDK (Zero-Custody V3.1)",
     assert.throws(() =>
       predictPeerReturn2x2([{ ...members[0], advWeight: Number.NaN }, members[1], members[2]], [0, 0, 0], 0)
     );
+  });
+
+  it("encodes/decodes Base ERC-8021 Builder Code suffixes with exact ox/erc8021 parity and validates B20 catalog", () => {
+    // Official ox/erc8021 Schema 0 reference vector: codes=['baseapp']
+    assert.equal(
+      encodeErc8021DataSuffix(["baseapp"]),
+      "0x62617365617070070080218021802180218021802180218021"
+    );
+
+    // Project registered Base Builder Code (`bc_74vt82c6`)
+    assert.equal(BASE_BUILDER_CODE, "bc_74vt82c6");
+    const defaultSuffix = encodeErc8021DataSuffix();
+    assert.equal(
+      defaultSuffix,
+      "0x62635f37347674383263360b0080218021802180218021802180218021"
+    );
+
+    // Idempotent append + round-trip decode
+    const rawCalldata = "0x72850fef000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+    const attributed1 = appendErc8021BuilderCode(rawCalldata);
+    const attributed2 = appendErc8021BuilderCode(attributed1);
+    assert.equal(attributed1, attributed2);
+
+    const parsed = decodeErc8021DataSuffix(attributed1);
+    assert.ok(parsed);
+    assert.deepEqual(parsed.codes, ["bc_74vt82c6"]);
+    assert.equal(parsed.strippedCalldata, rawCalldata);
+
+    // Multi-code attribution (Base app + Morpho lending integration)
+    const multi = appendErc8021BuilderCode(rawCalldata, [BASE_BUILDER_CODE, "morpho"]);
+    const parsedMulti = decodeErc8021DataSuffix(multi);
+    assert.ok(parsedMulti);
+    assert.deepEqual(parsedMulti.codes, ["bc_74vt82c6", "morpho"]);
+    assert.equal(parsedMulti.strippedCalldata, rawCalldata);
+
+    // Rejects invalid builder codes & non-hex calldata
+    assert.throws(() => encodeErc8021DataSuffix([]));
+    assert.throws(() => encodeErc8021DataSuffix(["bad,comma"]));
+    assert.throws(() => encodeErc8021DataSuffix(["bad space"]));
+    assert.throws(() => appendErc8021BuilderCode("0xZZZZ"));
+
+    // Base B20 catalog invariants: all 14 Coinbase B20 stock tokens are 8 decimals and > Base USDC (0x8335... < 0xb200...)
+    assert.equal(BASE_COINBASE_B20_STOCKS.length, 14);
+    const usdcAddrBig = BigInt(BASE_V4_DEPLOYMENTS.mainnet.usdc);
+    for (const stock of BASE_COINBASE_B20_STOCKS) {
+      assert.equal(stock.decimals, 8);
+      assert.ok(BigInt(stock.tokenAddress) > usdcAddrBig);
+      assert.equal(stock.chainlinkNavFeed.length, 42);
+    }
   });
 });

@@ -415,3 +415,216 @@ export function previewContinuousPathFee(curve, uPre, uPost, peerOnlyHatReturn =
         centerShiftW0: w0
     };
 }
+export const BASE_BUILDER_CODE = "bc_74vt82c6";
+export const ERC8021_MAGIC_SUFFIX = "80218021802180218021802180218021";
+export const BASE_V4_DEPLOYMENTS = {
+    mainnet: {
+        chainId: 8453,
+        rpcUrl: "https://mainnet.base.org",
+        usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        poolManager: "0x498581fF718922c3f8e6A244956aF099B2652b2b",
+        positionManager: "0x7C5f5A4bBd8fD63184577525326123B519429bDc",
+        quoter: "0xE1A6C5803e3c44368b171BD680c7D32dfc92CA47",
+        stateView: "0xA3c0c9b65baD0b08107Aa264b0f3dB444b867A71",
+        permit2: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+    },
+    sepolia: {
+        chainId: 84532,
+        rpcUrl: "https://sepolia.base.org",
+        poolManager: "0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408",
+        positionManager: "0x4b2c77d209d3405f41a037ec6c77f7f5b8e2ca80",
+        quoter: "0x5e6B8B8AFA7e5CEF6C09dd2A67aBA9FB12C75623",
+        stateView: "0x571291b572ed32ce6751a2cb2486ebee8defb9b4",
+        poolSwapTest: "0x8B5bcC363ddE2614281aD875bad385E0A785D3B9",
+        poolModifyLiquidityTest: "0x37429cD17Cb1454C34E7F50b09725202Fd533039",
+        permit2: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+    }
+};
+export const BASE_COINBASE_B20_STOCKS = [
+    {
+        symbol: "NVDAc",
+        underlyingTicker: "NVDA",
+        name: "NVIDIA Corporation",
+        decimals: 8,
+        tokenAddress: "0xb20000000000000000000078ee7ce2fE4908108C",
+        chainlinkNavFeed: "0x04689a41629776563E6822F76f2e57D148d28513"
+    },
+    {
+        symbol: "AAPLc",
+        underlyingTicker: "AAPL",
+        name: "Apple Inc.",
+        decimals: 8,
+        tokenAddress: "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        chainlinkNavFeed: "0x787f13dEa48Db0897CbCDD985de77809D837F988"
+    },
+    {
+        symbol: "MSFTc",
+        underlyingTicker: "MSFT",
+        name: "Microsoft Corporation",
+        decimals: 8,
+        tokenAddress: "0xB200000000000000000000Ab99cFa739E253872B",
+        chainlinkNavFeed: "0xeB10A6c9aa7E537aEd766C08c35Dae35B321b18c"
+    },
+    {
+        symbol: "GOOGLc",
+        underlyingTicker: "GOOGL",
+        name: "Alphabet Inc.",
+        decimals: 8,
+        tokenAddress: "0xb2000000000000000000002D0BA3164cc74f58B7",
+        chainlinkNavFeed: "0x5bF49E0ffA937CE2FfF033c739aD7C634c4D34F2",
+        b20MultiplierNote: "Dividend reinvestment B20 multiplier active (~1.00084753)"
+    },
+    {
+        symbol: "AMZNc",
+        underlyingTicker: "AMZN",
+        name: "Amazon.com, Inc.",
+        decimals: 8,
+        tokenAddress: "0xb200000000000000000000d9192b6B456483C2E8",
+        chainlinkNavFeed: "0x06A8E4b3aBB3B7543d8396FB2B763d22820cB295"
+    },
+    {
+        symbol: "METAc",
+        underlyingTicker: "META",
+        name: "Meta Platforms, Inc.",
+        decimals: 8,
+        tokenAddress: "0xb2000000000000000000008bC8786B856E61707C",
+        chainlinkNavFeed: "0x6526aE6797A76123638b863AeE4dD27Ba4E4b27D"
+    },
+    {
+        symbol: "TSLAc",
+        underlyingTicker: "TSLA",
+        name: "Tesla, Inc.",
+        decimals: 8,
+        tokenAddress: "0xb2000000000000000000001e800a7f5189430cD0",
+        chainlinkNavFeed: "0xFaf869185383a24F8cb00e27BdA6b63B9905DCb4"
+    },
+    {
+        symbol: "INTCc",
+        underlyingTicker: "INTC",
+        name: "Intel Corporation",
+        decimals: 8,
+        tokenAddress: "0xB2000000000000000000004AFF16039bA04bdFBc",
+        chainlinkNavFeed: "0xAB657C39bac0D5886250D70849e2E3E008F2EECB"
+    },
+    {
+        symbol: "SNDKc",
+        underlyingTicker: "SNDK",
+        name: "Sandisk Corporation",
+        decimals: 8,
+        tokenAddress: "0xb200000000000000000000397293Cb8cda9a10c5",
+        chainlinkNavFeed: "0x388b0dC46C0Fb05A74BeE0994fa5b02c6Fcca2eA",
+        b20MultiplierNote: "8x B20 split multiplier active (NAV feed reports per raw B20 unit)"
+    },
+    {
+        symbol: "COINc",
+        underlyingTicker: "COIN",
+        name: "Coinbase Global, Inc.",
+        decimals: 8,
+        tokenAddress: "0xb200000000000000000000c85a31389D71F3ecfb",
+        chainlinkNavFeed: "0x408e44f504A7371a345F03a73dDC96A4b48e8aa7"
+    },
+    {
+        symbol: "MSTRc",
+        underlyingTicker: "MSTR",
+        name: "Strategy Inc.",
+        decimals: 8,
+        tokenAddress: "0xb2000000000000000000004884b426556b92883d",
+        chainlinkNavFeed: "0xB3cE282CD188b35DA0E38D8Bc7d58e33173D202a"
+    },
+    {
+        symbol: "CRCLc",
+        underlyingTicker: "CRCL",
+        name: "Circle Internet Group Inc.",
+        decimals: 8,
+        tokenAddress: "0xB20000000000000000000019f6E7C675b73C2e4D",
+        chainlinkNavFeed: "0x0231cF2635D1E17bB5c2462cc7504Ba1fBd61f33"
+    },
+    {
+        symbol: "ANTc",
+        underlyingTicker: "ANT",
+        name: "Anthropic, PBC",
+        decimals: 8,
+        tokenAddress: "0xb20000000000000000000016e38FD364d271Ba28",
+        chainlinkNavFeed: "0xeEDc7412E991a3F2BD693eb2aC7fB0F27d4660dA"
+    },
+    {
+        symbol: "SPCXc",
+        underlyingTicker: "SPCX",
+        name: "SpaceX",
+        decimals: 8,
+        tokenAddress: "0xb2000000000000000000007b9fcbd005511aCBd5",
+        chainlinkNavFeed: "0x6A634B235903C4ad6376892180d6fF8612e3Fa68"
+    }
+];
+export function encodeErc8021DataSuffix(codes = [
+    BASE_BUILDER_CODE
+]) {
+    if (!Array.isArray(codes) || codes.length === 0) {
+        throw new Error("ERC-8021 requires at least one attribution code");
+    }
+    for (const c of codes){
+        if (typeof c !== "string" || c.length === 0 || c.includes(",")) {
+            throw new Error("Invalid ERC-8021 builder code element");
+        }
+        for(let i = 0; i < c.length; i++){
+            const ch = c.charCodeAt(i);
+            if (ch < 0x21 || ch > 0x7e) {
+                throw new Error("ERC-8021 builder codes must be printable ASCII without whitespace");
+            }
+        }
+    }
+    const joined = codes.join(",");
+    if (joined.length > 255) {
+        throw new Error("ERC-8021 Schema 0 codes payload exceeds 255 bytes");
+    }
+    let codesHex = "";
+    for(let i = 0; i < joined.length; i++){
+        codesHex += joined.charCodeAt(i).toString(16).padStart(2, "0");
+    }
+    const lenHex = joined.length.toString(16).padStart(2, "0");
+    return `0x${codesHex}${lenHex}00${ERC8021_MAGIC_SUFFIX}`;
+}
+export function decodeErc8021DataSuffix(calldataHex) {
+    const body = strip0x(calldataHex).toLowerCase();
+    if (body.length < 36 || body.length % 2 !== 0 || !/^[0-9a-f]+$/.test(body)) {
+        return null;
+    }
+    if (body.slice(-32) !== ERC8021_MAGIC_SUFFIX) {
+        return null;
+    }
+    const schemaId = parseInt(body.slice(-34, -32), 16);
+    if (schemaId !== 0) {
+        return null;
+    }
+    const codesByteLen = parseInt(body.slice(-36, -34), 16);
+    const codesHexEnd = body.length - 36;
+    const codesHexStart = codesHexEnd - codesByteLen * 2;
+    if (codesByteLen === 0 || codesHexStart < 0) {
+        return null;
+    }
+    let ascii = "";
+    for(let i = codesHexStart; i < codesHexEnd; i += 2){
+        const codePoint = parseInt(body.slice(i, i + 2), 16);
+        if (codePoint < 0x20 || codePoint > 0x7e) return null;
+        ascii += String.fromCharCode(codePoint);
+    }
+    const codes = ascii.split(",").filter((s)=>s.length > 0);
+    if (codes.length === 0) return null;
+    return {
+        schemaId: 0,
+        codes,
+        strippedCalldata: `0x${body.slice(0, codesHexStart)}`
+    };
+}
+export function appendErc8021BuilderCode(calldataHex, codes = [
+    BASE_BUILDER_CODE
+]) {
+    const clean = strip0x(calldataHex).toLowerCase();
+    if (clean.length % 2 !== 0 || clean.length > 0 && !/^[0-9a-f]+$/.test(clean)) {
+        throw new Error("Invalid hex calldata for ERC-8021 attribution");
+    }
+    const existing = decodeErc8021DataSuffix(clean);
+    const baseBody = existing ? strip0x(existing.strippedCalldata) : clean;
+    const suffix = strip0x(encodeErc8021DataSuffix(codes));
+    return `0x${baseBody}${suffix}`;
+}

@@ -1,6 +1,6 @@
-# Uniswap v4 Session-Aware Continuous Peer-Correlation Pricing Standard (`#26297` — Audited Zero-Custody V3.1)
+# Uniswap v4 Session-Aware Continuous Peer-Correlation Pricing Standard (`#26297` — Audited Zero-Custody V3.1 • Base `8453` & Robinhood `46630`)
 
-Reference implementation, US-exchange 30-day ADV & 2-factor Woodbury-Kalman peer-correlation calibrator, ERC-7751 wallet decoder SDK, and governance RFC specifications for **Zero-Custody Session-Aware Tokenized Equity Pricing on Uniswap v4** ([Uniswap Governance Forum #26297](https://gov.uniswap.org/t/discussion-should-v4-hooks-on-robinhood-chain-standardize-session-aware-pricing/26297)).
+Reference implementation, Base `B20` Tokenized Stocks & Morpho lending risk adapter (`ERC-8021` Builder Code `bc_74vt82c6`), US-exchange 30-day ADV & 2-factor Woodbury-Kalman peer-correlation calibrator, ERC-7751 wallet decoder SDK, and governance RFC specifications for **Zero-Custody Session-Aware Tokenized Equity Pricing on Uniswap v4** ([Uniswap Governance Forum #26297](https://gov.uniswap.org/t/discussion-should-v4-hooks-on-robinhood-chain-standardize-session-aware-pricing/26297)).
 
 ## Why Zero-Custody V3.1 Exists
 
@@ -28,6 +28,14 @@ Tokenized equities trade `24/7` on-chain (e.g., Robinhood Chain `4663` / Testnet
    Evaluates `peerOnlyHatWad` (strictly excluding the target pool itself), freezes stale borrows during `REOPEN_AWAITING_FEED`, and caps off-hours collateral at `min(peerFair, regularClose)` so pumping `HIMS` or `NBIS` `+350%` moves its borrowing collateral price by **`$0.00`**.
 5. **96-Hour Timelocked Governance (`TimelockedPolicyRegistry.sol`)**:
    Enforces `>= 96h` timelocks on both pool fee curves and sector basket updates, a complete 13-condition regular-open relaxation gate, immutable post-init wiring, and a one-way emergency guardian ratchet.
+
+---
+
+## Base Network (`8453` / `84532`) — 24/7 Coinbase `B20` Tokenized Stocks & `ERC-8021` Attribution
+
+- **Registered Base Builder Code**: `bc_74vt82c6` (`ERC-8021` Schema 0 trailer: `0x62635f37347674383263360b0080218021802180218021802180218021`)
+- **Empirical Base Mainnet Market Failure Solved**: On Base Mainnet (`8453`), static `5 bps` `NVDAc/USDC` (`0xd3085c0c2605cef89f02a742acdfac95dca79bcd`) and `AAPLc/USDC` pools hold **`0` liquidity** because static-fee LPs cannot survive 24/7 weekend LVR; 100% of liquidity retreats to static `30 bps` pools (`0x60661b315553eb81872deea9a66d567cf0ccd33b`). V3.1 restores **`5.00 bps`** execution during regular hours and peer-confirmed moves while scaling continuously up to **`50.00%`** against isolated off-hours squeezes across Base's `6`-decimal `USDC` (`currency0`) and `8`-decimal `B20` stock precompiles (`currency1 = 0xb200...`), and protects Base Morpho Blue / Aave stock-backed loans via `SessionLendingOracle`.
+- **14 Live Coinbase `B20` Chainlink NAV Feeds Supported Out-of-the-Box**: `NVDAc`, `AAPLc`, `MSFTc`, `GOOGLc`, `AMZNc`, `METAc`, `TSLAc`, `INTCc`, `SNDKc`, `COINc`, `MSTRc`, `CRCLc`, `ANTc`, `SPCXc` (see `contracts/script/DeployBaseStocks.s.sol` and `docs/Base_And_Morpho_Grant_Submission.md`).
 
 ---
 
@@ -70,12 +78,13 @@ Deployed against the canonical Uniswap v4 `PoolManager` (`0x8366a39CC670B4001A11
 ## Quick Verification
 
 ```bash
-# 1. Smart Contract Adversarial, JIT Flash-LP, Reopen, Multi-Decimal & Math Tests (15/15 tests)
+# 1. Smart Contract Adversarial, JIT Flash-LP, Base 6/8-dec B20 & ERC-8021 Tests (18/18 tests + Base Mainnet fork)
 cd contracts && forge test -vv
+forge test --match-contract BaseB20StocksIntegrationTest --fork-url https://mainnet.base.org -vv
 
 # 2. US-Exchange 30d ADV & 440-Weekend Peer-Correlation Calibration Verifier
 cd .. && python3 calibration/gap_calibrator.py --verify
 
-# 3. Wallet ERC-7751 Error Unwrapper, 2x2 Predictor & Softplus Path-Integral SDK Tests (4/4 tests)
+# 3. Wallet ERC-7751 Decoder, Base ERC-8021 Builder Code & Softplus SDK Tests (5/5 tests)
 cd sdk && npm test
 ```
