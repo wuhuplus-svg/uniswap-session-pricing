@@ -5,6 +5,7 @@ import {Script, console2} from "forge-std/Script.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/libraries/Hooks.sol";
+import {FullMath} from "v4-core/libraries/FullMath.sol";
 import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/types/PoolId.sol";
@@ -89,12 +90,26 @@ contract DeployBaseStocks is Script, ISessionTypes {
         sectorRegistry.setAuthorizedHook(address(hook));
 
         // If deploying on Base Mainnet (8453) and WIRE_BASE_B20_POLICIES=true, register the 4-stock AI/Semiconductor B20 basket
-        if (block.chainid == 8453 && vm.envOr("WIRE_BASE_B20_POLICIES", true)) {
+        PoolKey memory nvdaKey;
+        PoolKey memory intcKey;
+        PoolKey memory msftKey;
+        PoolKey memory googlKey;
+        bool wiredBaseB20 = block.chainid == 8453 && vm.envOr("WIRE_BASE_B20_POLICIES", true);
+        if (wiredBaseB20) {
+            bool initPools = vm.envOr("INIT_BASE_B20_POOLS", true);
             bytes32 sectorId = keccak256("BASE_B20_AI_TECH_V31");
-            PoolId nvdaPid = _wireBaseB20Stock(registry, oracleAdapter, address(hook), B20_NVDAC, NAV_NVDAC, sectorId);
-            PoolId intcPid = _wireBaseB20Stock(registry, oracleAdapter, address(hook), B20_INTCC, NAV_INTCC, sectorId);
-            PoolId msftPid = _wireBaseB20Stock(registry, oracleAdapter, address(hook), B20_MSFTC, NAV_MSFTC, sectorId);
-            PoolId googlPid = _wireBaseB20Stock(registry, oracleAdapter, address(hook), B20_GOOGLC, NAV_GOOGLC, sectorId);
+            PoolId nvdaPid;
+            PoolId intcPid;
+            PoolId msftPid;
+            PoolId googlPid;
+            (nvdaPid, nvdaKey) =
+                _wireBaseB20Stock(pm, registry, oracleAdapter, address(hook), B20_NVDAC, NAV_NVDAC, sectorId, initPools);
+            (intcPid, intcKey) =
+                _wireBaseB20Stock(pm, registry, oracleAdapter, address(hook), B20_INTCC, NAV_INTCC, sectorId, initPools);
+            (msftPid, msftKey) =
+                _wireBaseB20Stock(pm, registry, oracleAdapter, address(hook), B20_MSFTC, NAV_MSFTC, sectorId, initPools);
+            (googlPid, googlKey) =
+                _wireBaseB20Stock(pm, registry, oracleAdapter, address(hook), B20_GOOGLC, NAV_GOOGLC, sectorId, initPools);
 
             SectorMemberParams[] memory members = new SectorMemberParams[](4);
             // Strictly OOS-verified 1-Factor (`factor2LoadingWad = 0` prevents small-basket N<=4 contrast overfitting)
@@ -155,19 +170,28 @@ contract DeployBaseStocks is Script, ISessionTypes {
         console2.log("  SectorCorrelationRegistry:", address(sectorRegistry));
         console2.log("  SessionAwarePricingHook:  ", address(hook));
         console2.log("  SessionLendingOracle:     ", address(lendingOracle));
+
+        if (wiredBaseB20) {
+            _logBaseB20Snapshot("NVDAc ", hook, lendingOracle, nvdaKey);
+            _logBaseB20Snapshot("INTCc ", hook, lendingOracle, intcKey);
+            _logBaseB20Snapshot("MSFTc ", hook, lendingOracle, msftKey);
+            _logBaseB20Snapshot("GOOGLc", hook, lendingOracle, googlKey);
+        }
     }
 
     function _wireBaseB20Stock(
+        IPoolManager pm,
         TimelockedPolicyRegistry registry,
         SessionOracleAdapter oracleAdapter,
         address hookAddr,
         address b20Stock,
         address navFeed,
-        bytes32 sectorId
-    ) internal returns (PoolId pid) {
+        bytes32 sectorId,
+        bool initPool
+    ) internal returns (PoolId pid, PoolKey memory key) {
         // Base USDC (0x8335...) < all Base B20 precompiles (0xb200...), so currency0 = USDC (6 dec), currency1 = B20 (8 dec)
         bool isStock0 = b20Stock < BASE_USDC;
-        PoolKey memory key = PoolKey({
+        key = PoolKey({
             currency0: Currency.wrap(isStock0 ? b20Stock : BASE_USDC),
             currency1: Currency.wrap(isStock0 ? BASE_USDC : b20Stock),
             fee: LPFeeLibrary.DYNAMIC_FEE_FLAG,
@@ -193,7 +217,9 @@ contract DeployBaseStocks is Script, ISessionTypes {
                 slopeKMillis: 1350,
                 driftScaleBps: 2000,
                 reopenDecaySeconds: 600,
-                maxOracleHeartbeat: 3600,
+                // Coinbase B20 Chainlink NAV feeds on Base Mainnet use a 0.5% deviation threshold + 24h heartbeat
+                // (observed regular-hours intervals reach 2.25h on MSFTc/GOOGLc); align heartbeat to 86_400s.
+                maxOracleHeartbeat: 86_400,
                 minWitnessLiquidityUsd: 2_000_000e18
             })
         );
@@ -203,6 +229,72 @@ contract DeployBaseStocks is Script, ISessionTypes {
         require(answer > 0, "Invalid Base B20 NAV feed answer");
         uint256 navWad = uint256(answer) * (10 ** uint256(18 - feedDec));
         oracleAdapter.setAggregator(pid, navFeed, navWad);
+
+        if (initPool) {
+            // 6-dec USDC + 8-dec B20 Stock:
+            //   if !isStock0 (currency0 = USDC, currency1 = B20): ratio = 10^8 / (P * 10^6) = 100e18 / navWad
+            //   if  isStock0 (currency0 = B20, currency1 = USDC): ratio = (P * 10^6) / 10^8 = navWad / 100e18
+            uint256 ratioX192 = isStock0
+                ? FullMath.mulDiv(navWad, uint256(1) << 192, 100e18)
+                : FullMath.mulDiv(100e18, uint256(1) << 192, navWad);
+            uint160 sqrtPriceX96 = uint160(_sqrt256(ratioX192));
+            pm.initialize(key, sqrtPriceX96);
+        }
+    }
+
+    function _logBaseB20Snapshot(
+        string memory label,
+        SessionAwarePricingHook hook,
+        SessionLendingOracle lendingOracle,
+        PoolKey memory key
+    ) internal view {
+        (SessionSnapshot memory snap, uint256 spotWad, uint256 fairWad,, uint24 buyFeePips, uint24 sellFeePips) =
+            hook.previewSessionState(key);
+        (uint256 borrowWad,) = lendingOracle.quoteRWAValuation(key.toId(), ActionClass.BORROW, true);
+        console2.log(string.concat("  [", label, "] state / spotWad / fairWad / borrowWad / buyFeePips / sellFeePips:"));
+        console2.log("    state:     ", uint256(snap.state));
+        console2.log("    spotWad:   ", spotWad);
+        console2.log("    fairWad:   ", fairWad);
+        console2.log("    borrowWad: ", borrowWad);
+        console2.log("    buy/sell:  ", buyFeePips, sellFeePips);
+    }
+
+    function _sqrt256(uint256 x) internal pure returns (uint256 z) {
+        if (x == 0) return 0;
+        uint256 y = x;
+        z = 1;
+        if (y >= 0x100000000000000000000000000000000) {
+            y >>= 128;
+            z <<= 64;
+        }
+        if (y >= 0x10000000000000000) {
+            y >>= 64;
+            z <<= 32;
+        }
+        if (y >= 0x100000000) {
+            y >>= 32;
+            z <<= 16;
+        }
+        if (y >= 0x10000) {
+            y >>= 16;
+            z <<= 8;
+        }
+        if (y >= 0x100) {
+            y >>= 8;
+            z <<= 4;
+        }
+        if (y >= 0x10) {
+            y >>= 4;
+            z <<= 2;
+        }
+        if (y >= 0x8) {
+            z <<= 1;
+        }
+        for (uint256 i = 0; i < 7; i++) {
+            z = (z + x / z) >> 1;
+        }
+        uint256 z1 = x / z;
+        return z < z1 ? z : z1;
     }
 
     function _mineSalt(address deployer, bytes32 initCodeHash)
