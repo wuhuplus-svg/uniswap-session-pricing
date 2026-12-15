@@ -31,11 +31,28 @@ Tokenized equities trade `24/7` on-chain (e.g., Robinhood Chain `4663` / Testnet
 
 ---
 
-## Base Network (`8453` / `84532`) — 24/7 Coinbase `B20` Tokenized Stocks & `ERC-8021` Attribution
+## Base Network (`8453` / `84532`) — Live Base Mainnet Deployment & `ERC-8021` Attribution
 
 - **Registered Base Builder Code**: `bc_74vt82c6` (`ERC-8021` Schema 0 trailer: `0x62635f37347674383263360b0080218021802180218021802180218021`)
 - **Empirical Base Mainnet Market Failure Solved**: On Base Mainnet (`8453`), static `5 bps` `NVDAc/USDC` (`0xd3085c0c2605cef89f02a742acdfac95dca79bcd`) and `AAPLc/USDC` pools hold **`0` liquidity** because static-fee LPs cannot survive 24/7 weekend LVR; 100% of liquidity retreats to static `30 bps` pools (`0x60661b315553eb81872deea9a66d567cf0ccd33b`). V3.1 restores **`5.00 bps`** execution during regular hours and peer-confirmed moves while scaling continuously up to **`50.00%`** against isolated off-hours squeezes across Base's `6`-decimal `USDC` (`currency0`) and `8`-decimal `B20` stock precompiles (`currency1 = 0xb200...`), and protects Base Morpho Blue / Aave stock-backed loans via `SessionLendingOracle`.
 - **14 Live Coinbase `B20` Chainlink NAV Feeds Supported Out-of-the-Box**: `NVDAc`, `AAPLc`, `MSFTc`, `GOOGLc`, `AMZNc`, `METAc`, `TSLAc`, `INTCc`, `SNDKc`, `COINc`, `MSTRc`, `CRCLc`, `ANTc`, `SPCXc` (see `contracts/script/DeployBaseStocks.s.sol` and `docs/Base_And_Morpho_Grant_Submission.md`).
+
+### Live Deployment — Base Mainnet (Chain ID `8453`)
+
+Deployed against Base Mainnet's canonical Uniswap v4 `PoolManager` (`0x498581fF718922c3f8e6A244956aF099B2652b2b`) with all 4 OOS-calibrated `B20` Uniswap v4 pools (`NVDAc/USDC`, `INTCc/USDC`, `MSFTc/USDC`, `GOOGLc/USDC`) initialized live and 4 `ERC-8021` (`bc_74vt82c6`) attributed oracle-sync transactions confirmed on-chain:
+
+| Contract / Live Base Mainnet Tx | Address / Tx Hash (`basescan.org`) | Block |
+| :--- | :--- | ---: |
+| **`SessionAwarePricingHook`** (`CREATE2` flags `0x15C0`, Zero-Custody) | [`0xA59d7e101f3C24030Dc96B624115c147D09215c0`](https://basescan.org/address/0xA59d7e101f3C24030Dc96B624115c147D09215c0) | `70737887` |
+| **`SectorCorrelationRegistry`** (4-Stock `B20` OOS Sector Basket, `L0 = $150k`) | [`0x4dAE6E797c1CF663618c46052623863baFd23994`](https://basescan.org/address/0x4dAE6E797c1CF663618c46052623863baFd23994) | `70737823` |
+| **`SessionOracleAdapter`** (2026–2027 NYSE Bitmaps + 24h `B20` Chainlink NAVs) | [`0x6EdC5621593ba24A873ec288900C1EaeB203F972`](https://basescan.org/address/0x6EdC5621593ba24A873ec288900C1EaeB203F972) | `70737810` |
+| **`TimelockedPolicyRegistry`** (`96h` Timelock + 13-Field Gate) | [`0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D`](https://basescan.org/address/0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D) | `70737793` |
+| **`SessionLendingOracle`** (`excludeSelf` Isolated Morpho/Aave Collateral Oracle) | [`0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e`](https://basescan.org/address/0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e) | `70737838` |
+| **4-Asset `BASE_B20_AI_TECH_V31` Sector Basket Init** | [`0x9804ee3a986cff360a33f1463dfb032373a284df0ac85acca105f8cf9a1267e0`](https://basescan.org/tx/0x9804ee3a986cff360a33f1463dfb032373a284df0ac85acca105f8cf9a1267e0) | `70738095` |
+| **`ERC-8021` (`bc_74vt82c6`) Attributed Sync — `NVDAc`** | [`0x77c0a70ffd9cc54de671833ffb02da5ccbcc3bc63c68d0c45249a28bfdb4abba`](https://basescan.org/tx/0x77c0a70ffd9cc54de671833ffb02da5ccbcc3bc63c68d0c45249a28bfdb4abba) | `70738321` |
+| **`ERC-8021` (`bc_74vt82c6`) Attributed Sync — `INTCc`** | [`0xa6f8dd1d8bc433a4402ffb083fb84f4f550cdbb66192c51aadc40c2a08567b4c`](https://basescan.org/tx/0xa6f8dd1d8bc433a4402ffb083fb84f4f550cdbb66192c51aadc40c2a08567b4c) | `70738343` |
+| **`ERC-8021` (`bc_74vt82c6`) Attributed Sync — `MSFTc`** | [`0xf032f346e61ea1a3bbfed3755fa9c1b68f76f3081f4911ac3f3f79b4e76cb652`](https://basescan.org/tx/0xf032f346e61ea1a3bbfed3755fa9c1b68f76f3081f4911ac3f3f79b4e76cb652) | `70738367` |
+| **`ERC-8021` (`bc_74vt82c6`) Attributed Sync — `GOOGLc`** | [`0x74958081fd08f7768c2e7f63713df94a9be69906d5b22309fd4a1ff65cbcbc0d`](https://basescan.org/tx/0x74958081fd08f7768c2e7f63713df94a9be69906d5b22309fd4a1ff65cbcbc0d) | `70738382` |
 
 ---
 

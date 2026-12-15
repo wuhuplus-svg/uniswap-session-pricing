@@ -45,7 +45,7 @@ Coinbase Tokenized Stocks on Base (`B20` precompiles `0xb200...`, `8` decimals, 
 - **1-2 Sentence Pitch**:
   > Zero-custody Uniswap v4 session-aware dynamic fee hook and self-pump-immune Morpho/Aave lending oracle for Coinbase `B20` Tokenized Stocks on Base (`NVDAc`, `AAPLc`, `MSFTc`, `TSLAc`, `COINc`), eliminating the 24/7 weekend LVR tax so Base stock pools can quote `5 bps` during market hours instead of static `30 bps` while protecting stock-backed loans from off-hours manipulation.
 - **Focus Areas**: `Tokenized stocks and real-world assets` + `Lending, credit, and yield`
-- **Current Stage**: `Live product` (Audited V3.1 zero-custody contracts, live Base Mainnet `8453` B20 Chainlink NAV telemetry & ERC-8021 `bc_74vt82c6` terminal, `18/18` Foundry tests + Base Mainnet fork verified)
+- **Current Stage**: `Live product on Base Mainnet (8453)` (Audited V3.1 zero-custody contracts live on Base Mainnet: Hook `0xA59d7e101f3C24030Dc96B624115c147D09215c0`, SectorRegistry `0x4dAE6E797c1CF663618c46052623863baFd23994`, SessionOracleAdapter `0x6EdC5621593ba24A873ec288900C1EaeB203F972`, TimelockedPolicyRegistry `0x4DC9F046056664bBc67E4f06a1e7e1E44E8B921D`, SessionLendingOracle `0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e`; 4 initialized `B20` Uniswap v4 pools + 4 confirmed `ERC-8021` `bc_74vt82c6` sync txs `0x77c0a70f...abba`, `0xa6f8dd1d...7b4c`, `0xf032f346...b652`, `0x74958081...bc0d`; `18/18` Foundry tests & `5/5` SDK tests passing)
 - **Does your project have a token?**: `No` (`Entry type: Build New — Programmable Stock Markets`)
 
 ---

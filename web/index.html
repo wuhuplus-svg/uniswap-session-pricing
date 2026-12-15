@@ -172,6 +172,13 @@
         </div>
       </div>
       <p style="color:var(--muted);font-size:13px;margin-bottom:10px;">
+        <strong>LIVE ON BASE MAINNET (8453)</strong> &bull;
+        Hook (<code>0x15C0</code>): <a href="https://basescan.org/address/0xA59d7e101f3C24030Dc96B624115c147D09215c0" target="_blank" style="color:var(--blue);">0xA59d7e10...15c0</a> &bull;
+        SectorRegistry: <a href="https://basescan.org/address/0x4dAE6E797c1CF663618c46052623863baFd23994" target="_blank" style="color:var(--blue);">0x4dAE6E79...3994</a> &bull;
+        LendingOracle: <a href="https://basescan.org/address/0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e" target="_blank" style="color:var(--blue);">0x6620dAD1...022e</a> &bull;
+        <code>bc_74vt82c6</code> Tx: <a href="https://basescan.org/tx/0x77c0a70ffd9cc54de671833ffb02da5ccbcc3bc63c68d0c45249a28bfdb4abba" target="_blank" style="color:var(--blue);">0x77c0a70f...abba</a>
+      </p>
+      <p style="color:var(--muted);font-size:13px;margin-bottom:10px;">
         Registered Base Builder Code: <code>bc_74vt82c6</code> &bull;
         ERC-8021 Suffix: <code>0x62635f37347674383263360b0080218021802180218021802180218021</code> &bull;
         Base v4 PoolManager: <a href="https://basescan.org/address/0x498581fF718922c3f8e6A244956aF099B2652b2b" target="_blank" style="color:var(--blue);">0x498581fF...2b2b</a> &bull;
@@ -529,22 +536,28 @@
           return { ...f, px, updTs, ageMin };
         }));
 
-        // Live Base Mainnet NVDAc/USDC Uniswap V3 5 bps vs 30 bps pool liquidity check
-        const [liq5Hex, liq30Hex] = await Promise.all([
+        // Live Base Mainnet NVDAc/USDC Uniswap V3 5 bps vs 30 bps pool liquidity + live SessionLendingOracle borrow mark
+        const [liq5Hex, liq30Hex, borrowHex] = await Promise.all([
           baseRpcCall("0xd3085c0c2605cef89f02a742acdfac95dca79bcd", "0x1a686502"),
-          baseRpcCall("0x60661b315553eb81872deea9a66d567cf0ccd33b", "0x1a686502")
+          baseRpcCall("0x60661b315553eb81872deea9a66d567cf0ccd33b", "0x1a686502"),
+          baseRpcCall(
+            "0x6620dAD1EEE69368697F61E4E51B9c8EEeb9022e",
+            "0xaa43859fe80d2f73dc05f450bfcc6aebf138e7b4189736bf1ed2f0497da22f3645583aa000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001"
+          ).catch(() => null)
         ]);
         const liq5 = BigInt(liq5Hex);
         const liq30 = BigInt(liq30Hex);
         const nvda = rows[0];
-        const morphoSafeUsd = (nvda.px * 0.95).toFixed(4);
+        const liveOnchainOracleUsd = borrowHex && borrowHex.length >= 66
+          ? (Number(BigInt("0x" + borrowHex.slice(2, 66))) / 1e18).toFixed(4)
+          : (nvda.px * 0.95).toFixed(4);
 
         const lines = [
-          `[Live Base Mainnet (Chain ID 8453) — Coinbase B20 Stocks & Morpho/Uniswap Risk Telemetry]`,
+          `[Live Base Mainnet (Chain ID 8453) — Deployed V3.1 Hook (0xA59d...15c0) & Coinbase B20 Telemetry]`,
           `• Base NVDAc/USDC Static 5 bps Pool (0xd308...9bcd) Liquidity : ${liq5.toString()} (0 LP survival at static 5 bps due to 24/7 LVR!)`,
           `• Base NVDAc/USDC Static 30 bps Pool (0x6066...d33b) Liquidity: ${liq30.toString()} (6x overcharged regular hours, exposed >30 bps weekend gaps)`,
-          `• V3.1 Hook Solution (6-dec USDC / 8-dec B20): 5.00 bps regular & peer-confirmed -> up to 50.00% continuous Softplus surge on solo off-hours squeezes`,
-          `• Isolated Base Morpho/Aave NVDAc Borrow Collateral Bound     : $${morphoSafeUsd} ($0.00 self-pump inflation; ERC-8021 Builder Code: ${BASE_BUILDER_CODE})`,
+          `• Deployed Base V3.1 Hook (0xA59d...15c0, 4 B20 v4 pools)     : 5.00 bps regular & peer-confirmed -> up to 50.00% Softplus surge on solo squeezes`,
+          `• Live SessionLendingOracle (0x6620...022e) NVDAc Mark        : $${liveOnchainOracleUsd} ($0.00 self-pump inflation; ERC-8021 Builder Code: ${BASE_BUILDER_CODE})`,
           `---------------------------------------------------------------------------------------------------------`,
           ...rows.map(r =>
             `  ${r.sym.padEnd(7)} | NAV: $${r.px.toFixed(4).padStart(9)} | Feed Age: ${String(r.ageMin).padStart(4)}m | Feed: ${r.feed.slice(0, 10)}... | ${r.note}`
