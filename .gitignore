@@ -3,4 +3,5 @@ contracts/cache/
 contracts/broadcast/
 sdk/node_modules/
 __pycache__/
+.cache/
 .DS_Store
